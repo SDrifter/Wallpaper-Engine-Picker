@@ -30,7 +30,9 @@ static class Library {
     }
 
     internal static bool NeedsArtwork(Wallpaper item) {
-        return File.Exists(item.project) && (!File.Exists(item.atlas) || !File.Exists(item.photo) || !File.Exists(item.poster));
+        var oldMap = item.atlas != null && item.atlas.StartsWith(Path.Combine(Program.Root, "imports-v3") + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase) && Paths.Equals(Path.GetFileName(item.atlas), "reveal.png");
+        return File.Exists(item.project) && (oldMap || !File.Exists(item.atlas) || !File.Exists(item.photo) || !File.Exists(item.poster));
     }
 
     internal static void PrepareArtwork(string engine, Wallpaper item) {

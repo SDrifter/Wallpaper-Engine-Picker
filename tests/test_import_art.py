@@ -44,3 +44,18 @@ atlas = np.asarray(worker["reveal_map"](flat, mask))
 assert (atlas[:, :, 2] > 100).sum() > 500 and np.unique(atlas[:, :, 1]).size > 80
 assert not np.asarray(worker["reveal_map"](blank, None))[:, :, 2].any()
 print("Layer alignment, flat-art silhouette, outline phases, and pixel fallback passed.")
+# A narrow object enters a busy background. It occupies less than 2.5% of the frame.
+thin = np.full((360, 640, 3), 10, np.uint8)
+waves = rng.integers(5, 65, (160, 640), dtype=np.uint8)
+thin[200:, :, 0] = waves
+thin[200:, :, 2] = waves
+thin[32:264, 414:422] = (100, 85, 155)
+thin[38:258, 415:420] = (48, 30, 78)
+photo = Image.fromarray(thin)
+narrow = worker["cutout"](photo)
+expected = np.zeros(thin.shape[:2], bool)
+expected[32:264, 414:422] = True
+assert narrow is not None and (expected & narrow).sum() / (expected | narrow).sum() > .75
+outline = np.asarray(worker["reveal_map"](photo, narrow))
+assert np.unique(outline[:, :, 1]).size > 60 and outline[:, :, 2].max() == 255
+print("Off-center narrow subject retained a progressive outline on textured artwork.")

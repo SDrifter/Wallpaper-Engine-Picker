@@ -16,7 +16,7 @@ To register **Ctrl+Alt+W** through a Start menu shortcut, run `powershell.exe -N
 ## Previews and desktop behavior
 
 - Saving a new scene, web or video project captures a 1080p frame in a temporary Wallpaper Engine preview window. Keep Wallpaper Engine running until the library finishes saving. The picker caches the frame and its reveal map locally. Supported videos and existing preview clips play silently on hover.
-- The importer looks for a transparent PNG layer that matches the rendered scene. For flattened art it estimates a silhouette from foreground and background colors. A distinct subject gets an outline-first reveal. Artwork without a clear silhouette gets the pixel transition. This runs once per import and uses no AI model or online image service.
+- The importer looks for a transparent PNG layer that matches the rendered scene. For flattened art it checks colors and follows edges that stand out from the surrounding texture, including narrow subjects. Saving the library also updates older imported outlines using their cached frames. A distinct subject gets an outline-first reveal. Artwork without a clear silhouette gets the pixel transition. This runs once per import and uses no AI model or online image service.
 - The picker applies the same wallpaper to every monitor. Use Wallpaper Engine's separate-wallpaper-per-monitor layout. Wallpaper Engine stays in charge of playback.
 - Removing an entry only removes it from the picker. Your Steam subscription and project files stay in Wallpaper Engine. Sakura stores its catalog in `%LOCALAPPDATA%\SakuraWallpaperPicker`.
 - Existing compatible Sakura top bar and dock installations can use the wallpaper colors. The picker works on its own with the standard Windows desktop.

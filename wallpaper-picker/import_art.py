@@ -150,9 +150,44 @@ def layer_mask(image, package):
             mask = cv2.warpAffine(alpha, transform, (960, 540), flags=cv2.INTER_NEAREST)
             area = mask.mean()
             score = area * min(1, keep.sum() / 40)
-            if .025 < area < .75 and score > best_score:
+            if .001 < area < .75 and score > best_score:
                 best, best_score = mask, score
         return best
+
+
+def focal_mask(rgb):
+    """Find coherent boundaries that stand out from the texture on the same rows."""
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
+    edges = np.maximum.reduce([cv2.Canny(channel, 16, 48) for channel in cv2.split(lab)])
+    strength = cv2.GaussianBlur(edges.astype(np.float32) / 255, (0, 0), 4)
+    baseline = np.percentile(strength, 75, axis=1)[:, None]
+    standout = np.uint8(strength > baseline + .085)
+    contours, _ = cv2.findContours(standout, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    height, width = standout.shape
+    best, best_score = None, 0
+    for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:8]:
+        x, y, w, h = cv2.boundingRect(contour)
+        if max(w / width, h / height) < .16 or w * h > .76 * width * height:
+            continue
+        # Extend beyond the distinctive part when a subject crosses a textured background.
+        pad_x, pad_y = max(10, int(w * .38)), max(10, int(h * .55))
+        left, top = max(1, x - pad_x), max(1, y - pad_y)
+        right, bottom = min(width - 1, x + w + pad_x), min(height - 1, y + h + pad_y)
+        labels = np.zeros((height, width), np.uint8)
+        labels[top:bottom, left:right] = cv2.GC_PR_BGD
+        cv2.drawContours(labels, [contour], 0, cv2.GC_PR_FGD, -1)
+        cv2.grabCut(rgb, labels, None, np.zeros((1, 65)), np.zeros((1, 65)), 3, cv2.GC_INIT_WITH_MASK)
+        regions, _ = cv2.findContours(labels % 2, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for region in regions:
+            area = cv2.contourArea(region)
+            if not .001 < area / labels.size < .80:
+                continue
+            mask = np.zeros_like(labels)
+            cv2.drawContours(mask, [region], 0, 1, -1)
+            score = np.sum(mask * np.maximum(0, strength - baseline)) / np.sqrt(area)
+            if score > best_score:
+                best, best_score = mask, score
+    return best
 
 
 def cutout(image, package=None):
@@ -163,8 +198,15 @@ def cutout(image, package=None):
     if mask is not None:
         return cv2.resize(mask, image.size, interpolation=cv2.INTER_NEAREST)
 
-    # For flattened artwork, estimate background color from its margins.
     rgb = np.asarray(image.resize((640, 360)))
+    mask = margin_mask(rgb)
+    if mask is None:
+        mask = focal_mask(rgb)
+    return cv2.resize(mask, image.size, interpolation=cv2.INTER_NEAREST) if mask is not None else None
+
+
+def margin_mask(rgb):
+    # For flattened artwork, estimate background color from its margins.
     lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
     margins = np.concatenate((lab[:, :16], lab[:, -16:]), axis=1)
     backdrop = np.median(margins, axis=1)[:, None]
@@ -188,7 +230,7 @@ def cutout(image, package=None):
     refined = labels % 2
     if not .025 < refined.mean() < .80:
         return None
-    return cv2.resize(refined, image.size, interpolation=cv2.INTER_NEAREST)
+    return refined
 
 
 def reveal_map(image,mask):
@@ -199,7 +241,7 @@ def reveal_map(image,mask):
         return cv2.resize(field,(w,h),interpolation=cv2.INTER_CUBIC)-.5
     phase=np.zeros((h,w),np.uint8)
     edge=phase.copy()
-    if mask is None or not .025<mask.mean()<.86:
+    if mask is None or not .001<mask.mean()<.86:
         seeds=np.ones((h,w),np.uint8)
         seeds[rng.integers(0,h,90),rng.integers(0,w,90)]=0
         field=cv2.distanceTransform(seeds,cv2.DIST_L2,5)+37*noise(26,15)+13*noise(93,52)
@@ -242,10 +284,13 @@ def prepare(engine, project):
     key = hashlib.sha256(json.dumps(stamp).encode()).hexdigest()[:32]
     cache = ROOT / "imports-v3" / key
     cache.mkdir(parents=True, exist_ok=True)
-    poster, atlas = cache / "frame.jpg", cache / "reveal.png"
+    poster, atlas = cache / "frame.jpg", cache / "reveal-v2.png"
     if not (poster.exists() and atlas.exists()):
         kind = str(meta.get("type", "")).lower()
-        if kind in {"scene", "web", "video"}:
+        if poster.exists():
+            with Image.open(poster) as source:
+                image = source.convert("RGB")
+        elif kind in {"scene", "web", "video"}:
             image = render(engine, project)
         elif preview:
             with Image.open(preview) as source:
@@ -254,9 +299,10 @@ def prepare(engine, project):
             raise ValueError("This wallpaper has no supported preview.")
         cv2.setNumThreads(2)
         mask = cutout(image, asset("scene.pkg") if kind == "scene" else None)
-        image.save(cache / "frame.tmp", format="JPEG", quality=95)
+        if not poster.exists():
+            image.save(cache / "frame.tmp", format="JPEG", quality=95)
+            (cache / "frame.tmp").replace(poster)
         reveal_map(image, mask).save(cache / "reveal.tmp", format="PNG")
-        (cache / "frame.tmp").replace(poster)
         (cache / "reveal.tmp").replace(atlas)
     return dict(poster=str(poster), atlas=str(atlas))
 
