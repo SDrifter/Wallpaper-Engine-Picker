@@ -21,5 +21,5 @@ if (!(Test-Path -LiteralPath $python)) {
     & $uv venv --python 3.11 $venv
     if ($LASTEXITCODE) { throw 'Could not prepare Python for wallpaper imports.' }
 }
-& $uv pip install --python $python --index-url https://pypi.org/simple 'numpy==2.2.6' 'opencv-python-headless==4.12.0.88' 'Pillow==12.2.0' 'pywin32==311'
+& $uv pip install --python $python --index-url https://pypi.org/simple 'numpy==2.2.6' 'opencv-python-headless==4.12.0.88' 'Pillow==12.2.0' 'pywin32==311' 'imageio-ffmpeg==0.6.0'
 if ($LASTEXITCODE) { throw 'Could not install the wallpaper import libraries.' }

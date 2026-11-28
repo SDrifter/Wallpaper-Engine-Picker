@@ -26,6 +26,27 @@ if($result -ne 0){throw [Text.Encoding]::UTF8.GetString([ShaderCompiler]::Bytes(
 [IO.File]::WriteAllBytes("$dest/reveal.ps",[ShaderCompiler]::Bytes($code))
 $fx="$env:windir\Microsoft.NET\Framework64\v4.0.30319"
 $refs=@('WindowsBase','PresentationCore','PresentationFramework') | ForEach-Object { "/r:$fx\WPF\$_.dll" }
-& "$fx/csc.exe" /nologo /optimize+ /codepage:65001 /target:winexe /platform:x64 "/resource:$PSScriptRoot\LibraryTheme.xaml,LibraryTheme.xaml" "/out:$dest\SakuraWallpaperPicker.exe" $refs /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Xaml.dll "$PSScriptRoot\Picker.cs" "$PSScriptRoot\Library.cs"
+& "$fx/csc.exe" /nologo /optimize+ /codepage:65001 /target:winexe /platform:x64 /r:Microsoft.CSharp.dll "/resource:$PSScriptRoot\Settings.xaml,Settings.xaml" "/resource:$PSScriptRoot\LibraryTheme.xaml,LibraryTheme.xaml" "/out:$dest\SakuraWallpaperPicker.exe" $refs /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Xaml.dll "$PSScriptRoot\Settings.cs" "$PSScriptRoot\Picker.cs" "$PSScriptRoot\Library.cs"
 if($LASTEXITCODE){throw 'Picker build failed'}
 Copy-Item -LiteralPath "$PSScriptRoot/import_art.py" -Destination $dest -Force
+
+$helper = Join-Path $dest 'PickerShortcut.exe'
+$nextHelper = Join-Path $dest 'PickerShortcut.new.exe'
+& "$fx/csc.exe" /nologo /optimize+ /target:winexe /platform:x64 "/out:$nextHelper" /r:System.Windows.Forms.dll "$PSScriptRoot\PickerShortcut.cs"
+if ($LASTEXITCODE) { throw 'Shortcut build failed' }
+if (Test-Path -LiteralPath $helper) {
+    $startupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'Wallpaper Engine Picker Shortcut.lnk'
+    $active = Get-Process PickerShortcut -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $helper }
+    if ($active) {
+        $stop = Start-Process $helper -ArgumentList '0' -WindowStyle Hidden -PassThru -Wait
+        if ($stop.ExitCode -or !$active.WaitForExit(3000)) { throw 'Could not update the active shortcut listener.' }
+    }
+    try { Copy-Item -LiteralPath $nextHelper -Destination $helper -Force }
+    finally {
+        if ($active -and (Test-Path -LiteralPath $startupLink)) {
+            $link = (New-Object -ComObject WScript.Shell).CreateShortcut($startupLink)
+            Start-Process $helper -ArgumentList $link.Arguments -WindowStyle Hidden
+        }
+    }
+    Remove-Item -LiteralPath $nextHelper
+} else { Move-Item -LiteralPath $nextHelper -Destination $helper }

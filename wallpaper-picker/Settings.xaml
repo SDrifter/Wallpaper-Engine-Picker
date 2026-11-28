@@ -1,0 +1,31 @@
+<ScrollViewer xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+  <StackPanel TextElement.Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}" MaxWidth="700" Margin="12,14" HorizontalAlignment="Stretch">
+    <TextBlock FontSize="19" FontWeight="SemiBold" Text="Wallpaper transitions" Margin="0,0,0,10"/>
+    <Grid Margin="0,0,0,10">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="215"/></Grid.ColumnDefinitions>
+      <Label Target="{Binding ElementName=ScopeChoice}" Content="_Apply effect to" Padding="0" VerticalAlignment="Center" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"/>
+      <ComboBox Name="ScopeChoice" Grid.Column="1" MinHeight="30" AutomationProperties.Name="Apply effect to"/>
+    </Grid>
+    <Grid Margin="0,0,0,12">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="215"/></Grid.ColumnDefinitions>
+      <StackPanel><Label Target="{Binding ElementName=StyleChoice}" Content="_Effect" Padding="0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"/><TextBlock Text="Automatic outlines a clear subject or uses pixel spread." TextWrapping="Wrap" Opacity=".76"/></StackPanel>
+      <ComboBox Name="StyleChoice" Grid.Column="1" VerticalAlignment="Center" MinHeight="30" AutomationProperties.Name="Transition effect"/>
+    </Grid>
+    <Grid Margin="0,0,0,16">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="215"/></Grid.ColumnDefinitions>
+      <Label Target="{Binding ElementName=SpeedChoice}" Content="Transition _speed" Padding="0" VerticalAlignment="Center" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"/>
+      <ComboBox Name="SpeedChoice" Grid.Column="1" MinHeight="30" AutomationProperties.Name="Transition speed"/>
+    </Grid>
+    <Separator Margin="0,2,0,12"/>
+    <TextBlock Text="Hover previews" FontSize="19" FontWeight="SemiBold" Margin="0,0,0,8"/>
+    <CheckBox Name="HoverChoice" Content="_Play animated previews" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}" MinHeight="24"/>
+    <TextBlock Text="Plays one muted clip at a time. Windows reduced motion takes priority." Opacity=".76" TextWrapping="Wrap" Margin="0,2,0,14"/>
+    <Separator Margin="0,2,0,12"/>
+    <TextBlock Text="Keyboard shortcut" FontSize="19" FontWeight="SemiBold" Margin="0,0,0,6"/>
+    <TextBlock Text="Select the shortcut and press a new combination with Ctrl or Alt." Opacity=".76" TextWrapping="Wrap"/>
+    <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
+      <Button Name="RecordKey" MinWidth="160" AutomationProperties.Name="Change picker shortcut"/>
+      <Button Name="ClearKey" Margin="8,0,0,0" Content="Clear"/>
+    </StackPanel>
+  </StackPanel>
+</ScrollViewer>

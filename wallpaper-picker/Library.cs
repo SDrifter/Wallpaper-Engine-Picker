@@ -31,14 +31,15 @@ static class Library {
 
     internal static bool NeedsArtwork(Wallpaper item) {
         var oldMap = item.atlas != null && item.atlas.StartsWith(Path.Combine(Program.Root, "imports-v3") + Path.DirectorySeparatorChar,
-            StringComparison.OrdinalIgnoreCase) && Paths.Equals(Path.GetFileName(item.atlas), "reveal.png");
-        return File.Exists(item.project) && (oldMap || !File.Exists(item.atlas) || !File.Exists(item.photo) || !File.Exists(item.poster));
+            StringComparison.OrdinalIgnoreCase);
+        return File.Exists(item.project) && (oldMap || (item.motion != null && !File.Exists(item.motion)) || !File.Exists(item.atlas) || !File.Exists(item.photo) || !File.Exists(item.poster));
     }
 
     internal static void PrepareArtwork(string engine, Wallpaper item) {
         if (!IsEngine(engine) || !EngineRunning())
             throw new InvalidOperationException("Open Wallpaper Engine, then save again to prepare the wallpaper.");
-        var python = Path.Combine(Program.Root, @"import-runtime\Scripts\python.exe");
+        var python = Path.Combine(Program.Root, @"offline-runtime\python.exe");
+        if (!File.Exists(python)) python = Path.Combine(Program.Root, @"import-runtime\Scripts\python.exe");
         var worker = Path.Combine(Program.Root, "import_art.py");
         if (!File.Exists(python) || !File.Exists(worker))
             throw new FileNotFoundException("Run Install.cmd to install the wallpaper import tools.");
@@ -55,6 +56,7 @@ static class Library {
                 throw new IOException("The wallpaper preview was not saved. Try saving again.");
             item.photo = item.poster = item.lockPhoto = files["poster"];
             item.atlas = files["atlas"];
+            item.motion = files["motion"];
             item.Frame = null;
         }
     }
@@ -164,7 +166,7 @@ static class Library {
     }
 }
 
-class LibraryWindow : Window {
+partial class LibraryWindow : Window {
     readonly Catalog catalog;
     readonly List<Wallpaper> installed = new List<Wallpaper>();
     readonly List<Wallpaper> selected;
@@ -229,7 +231,14 @@ class LibraryWindow : Window {
         columns.ColumnDefinitions.Add(new ColumnDefinition());
         columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
         columns.ColumnDefinitions.Add(new ColumnDefinition());
-        page.Children.Add(columns);
+        var tabs = new TabControl {Foreground=Foreground, Background=Background, BorderThickness=new Thickness(0), Padding=new Thickness(0,8,0,0)};
+        tabs.Items.Add(new TabItem {Header="Library", Content=columns, Padding=new Thickness(16,6,16,6)});
+        var preferences = new TabItem {Header="Settings", Content=Card(SettingsPanel()), Padding=new Thickness(16,6,16,6)};
+        tabs.Items.Add(preferences);
+        tabs.SelectionChanged += delegate {
+            tools.Visibility = count.Visibility = preferences.IsSelected ? Visibility.Collapsed : Visibility.Visible;
+        };
+        page.Children.Add(tabs);
         var left = Column("Installed in Wallpaper Engine", available);
         DockAbove(left, new Label { Content = "_Search", Target = search, Foreground = Foreground, Padding = new Thickness(0) });
         DockAbove(left, search);
@@ -260,7 +269,7 @@ class LibraryWindow : Window {
         };
         available.MouseDoubleClick += delegate { AddSelected(); };
         PreviewKeyDown += delegate(object sender, System.Windows.Input.KeyEventArgs e) {
-            if (e.Key == System.Windows.Input.Key.Escape) { Close(); e.Handled = true; }
+            if (!e.Handled && e.Key == System.Windows.Input.Key.Escape) { Close(); e.Handled = true; }
         };
         Refresh();
         ShowFavorites();
@@ -415,7 +424,10 @@ class LibraryWindow : Window {
                 status.Text = "Preparing preview and outline for " + item.title + "…";
                 await System.Threading.Tasks.Task.Run(() => Library.PrepareArtwork(catalog.engine,item));
             }
-            Library.Save(catalog);
+            bool changeShortcut = pendingShortcut != originalShortcut;
+            if (changeShortcut) Shortcut(pendingShortcut);
+            try { Library.Save(catalog); }
+            catch { if (changeShortcut) Shortcut(originalShortcut); throw; }
         } catch (Exception error) {
             status.Text = error.Message;
             return;

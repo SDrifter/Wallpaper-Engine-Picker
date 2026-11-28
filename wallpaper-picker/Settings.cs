@@ -1,0 +1,129 @@
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Markup;
+
+partial class LibraryWindow {
+    string originalShortcut, pendingShortcut;
+    bool recording;
+    Button recordKey;
+
+    internal static string Shortcut(string value) {
+        string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Wallpaper Engine Picker Shortcut.lnk");
+        string exe = Path.Combine(Program.Root,"PickerShortcut.exe");
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+        try {
+            dynamic link = shell.CreateShortcut(path);
+            try {
+                if (value == null) return File.Exists(path) ? (string)link.Description : "";
+                int code = 0;
+                if (value.Length > 0) {
+                    var chord = (KeyGesture)new KeyGestureConverter().ConvertFromInvariantString(value);
+                    code = ((int)chord.Modifiers << 8) | KeyInterop.VirtualKeyFromKey(chord.Key);
+                }
+                using (var process = Process.Start(new ProcessStartInfo(exe,code.ToString()) {UseShellExecute=false, CreateNoWindow=true})) {
+                    // An existing listener acknowledges and exits. A new listener stays alive.
+                    if (process.WaitForExit(750) && process.ExitCode != 0)
+                        throw new IOException("That keyboard shortcut could not be registered.");
+                }
+                if (code == 0) File.Delete(path);
+                else {
+                    link.TargetPath=exe;
+                    link.WorkingDirectory=Program.Root;
+                    link.Arguments=code.ToString();
+                    link.Description=value;
+                    link.Save();
+                }
+                return value;
+            } finally { Marshal.FinalReleaseComObject(link); }
+        } finally { Marshal.FinalReleaseComObject(shell); }
+    }
+
+    [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window, int id);
+
+    void RecordShortcut(object sender, KeyEventArgs e) {
+        if (!recording) return;
+        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key == Key.Tab) { StopRecording(); return; }
+        e.Handled = true;
+        if (key == Key.Escape) { StopRecording(); return; }
+        var mods = Keyboard.Modifiers;
+        if ((mods & (ModifierKeys.Control | ModifierKeys.Alt)) == 0 || mods.HasFlag(ModifierKeys.Windows)) return;
+        if (!(key >= Key.A && key <= Key.Z || key >= Key.D0 && key <= Key.D9 || key >= Key.F1 && key <= Key.F12)) return;
+        string letter = key >= Key.D0 && key <= Key.D9 ? (key - Key.D0).ToString() : key.ToString();
+        string chord = (mods.HasFlag(ModifierKeys.Control) ? "CTRL+" : "") + (mods.HasFlag(ModifierKeys.Alt) ? "ALT+" : "")
+                     + (mods.HasFlag(ModifierKeys.Shift) ? "SHIFT+" : "") + letter;
+        if (!string.Equals(chord, originalShortcut, StringComparison.OrdinalIgnoreCase)) {
+            if (!RegisterHotKey(IntPtr.Zero, 0x534B, (uint)mods, (uint)KeyInterop.VirtualKeyFromKey(key))) {
+                status.Text = "That shortcut is already in use. Press another combination.";
+                return;
+            }
+            UnregisterHotKey(IntPtr.Zero, 0x534B);
+        }
+        pendingShortcut = chord;
+        status.Text = "";
+        StopRecording();
+    }
+
+    void StopRecording() {
+        recording = false;
+        recordKey.Content = string.IsNullOrEmpty(pendingShortcut) ? "Set shortcut" : pendingShortcut;
+    }
+
+    FrameworkElement SettingsPanel() {
+        FrameworkElement panel;
+        using (var stream = typeof(LibraryWindow).Assembly.GetManifestResourceStream("Settings.xaml"))
+            panel = (FrameworkElement)XamlReader.Load(stream);
+        var style = (ComboBox)panel.FindName("StyleChoice");
+        var speed = (ComboBox)panel.FindName("SpeedChoice");
+        var hover = (CheckBox)panel.FindName("HoverChoice");
+        var scope = (ComboBox)panel.FindName("ScopeChoice");
+        var modes = new[] {"Automatic", "Pixel spread", "Crossfade", "Wipe"};
+        Wallpaper target = null;
+        bool updating = false;
+        Action refresh = delegate {
+            updating = true;
+            target = scope.SelectedItem as Wallpaper;
+            style.ItemsSource = target == null ? modes : new[] {"Use collection setting"}.Concat(modes).ToArray();
+            style.SelectedItem = target == null ? catalog.effect : target.effect;
+            if (style.SelectedIndex < 0) style.SelectedIndex = 0;
+            updating = false;
+        };
+        scope.Items.Add("Entire collection");
+        scope.SelectionChanged += delegate { refresh(); };
+        scope.DropDownOpened += delegate {
+            var previous = scope.SelectedItem;
+            scope.Items.Clear();
+            scope.Items.Add("Entire collection");
+            foreach (var item in selected) scope.Items.Add(item);
+            scope.SelectedItem = previous != null && scope.Items.Contains(previous) ? previous : scope.Items[0];
+        };
+        scope.SelectedIndex = 0;
+        style.SelectionChanged += delegate {
+            if (updating || style.SelectedIndex < 0) return;
+            if (target == null) catalog.effect = (string)style.SelectedItem;
+            else target.effect = style.SelectedIndex == 0 ? null : (string)style.SelectedItem;
+        };
+        speed.ItemsSource = new[] {"Quick", "Standard", "Slow"};
+        speed.SelectedItem = catalog.speed;
+        if (speed.SelectedIndex < 0) speed.SelectedIndex = 1;
+        speed.SelectionChanged += delegate { catalog.speed = (string)speed.SelectedItem; };
+        hover.IsChecked = catalog.hover;
+        hover.Checked += delegate { catalog.hover = true; };
+        hover.Unchecked += delegate { catalog.hover = false; };
+        originalShortcut = pendingShortcut = Shortcut(null);
+        recordKey = (Button)panel.FindName("RecordKey");
+        StopRecording();
+        recordKey.Click += delegate { recordKey.Focus(); recording = true; recordKey.Content = "Press a shortcut…"; };
+        recordKey.LostKeyboardFocus += delegate { StopRecording(); };
+        PreviewKeyDown += RecordShortcut;
+        ((Button)panel.FindName("ClearKey")).Click += delegate { pendingShortcut = ""; StopRecording(); };
+        return panel;
+    }
+}

@@ -59,3 +59,9 @@ assert narrow is not None and (expected & narrow).sum() / (expected | narrow).su
 outline = np.asarray(worker["reveal_map"](photo, narrow))
 assert np.unique(outline[:, :, 1]).size > 60 and outline[:, :, 2].max() == 255
 print("Off-center narrow subject retained a progressive outline on textured artwork.")
+# Equally prominent objects should not win a subject outline by iteration order.
+ambiguous = np.full((360, 640, 3), 28, np.uint8)
+ambiguous[80:270,70:170] = (190,70,85)
+ambiguous[80:270,470:570] = (190,70,85)
+assert worker["cutout"](Image.fromarray(ambiguous)) is None
+print("Equal competing subjects select the pixel transition.")

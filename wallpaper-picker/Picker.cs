@@ -18,13 +18,15 @@ using System.Windows.Threading;
 using Screen = System.Windows.Forms.Screen;
 
 public class Wallpaper {
+    public override string ToString() { return title ?? id ?? ""; }
+    public string effect;
     public string id, title, project, photo, poster, atlas, accent, motion, lockPhoto;
     [ScriptIgnore]
     public string DisplayTitle { get { return title; } }
     [ScriptIgnore]
     public BitmapSource Frame;
 }
-public class Catalog { public string engine; public Wallpaper[] items; }
+public class Catalog { public string engine, effect="Automatic", speed="Standard"; public bool hover=true; public Wallpaper[] items; }
 
 public class Reveal : ShaderEffect {
     public static readonly DependencyProperty InputProperty = RegisterPixelShaderSamplerProperty("Input", typeof(Reveal), 0);
@@ -49,10 +51,12 @@ public class Carousel : FrameworkElement {
     DrawingBrush videoBrush;
     readonly DispatcherTimer blendTimer=new DispatcherTimer();
     int previewIndex=-1;
+    readonly DispatcherTimer hoverTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(110)};
     public int Selected {get;private set;}
     public Carousel(Wallpaper[] list, int initial, Action<int> action) {
         items=list; click=action; Selected=initial; position=start=target=initial;
         RenderOptions.SetBitmapScalingMode(this,BitmapScalingMode.HighQuality);
+        hoverTimer.Tick+=delegate {hoverTimer.Stop(); OpenPreview();};
         blendTimer.Tick+=delegate {UpdateBlend();};
         Loaded+=delegate {StartPreview(Selected);};
         Unloaded+=delegate {StopPreview();};
@@ -68,6 +72,7 @@ public class Carousel : FrameworkElement {
         };
     }
     void StopPreview() {
+        hoverTimer.Stop();
         blendTimer.Stop();
         previewIndex=-1;
         if(videoBrush!=null)videoBrush.Opacity=0;
@@ -92,7 +97,12 @@ public class Carousel : FrameworkElement {
         StopPreview();
         previewIndex=index;
         InvalidateVisual();
-        if(!SystemParameters.ClientAreaAnimation || !File.Exists(items[index].motion))return;
+        if(!Program.HoverEnabled || !SystemParameters.ClientAreaAnimation || !File.Exists(items[index].motion))return;
+        hoverTimer.Start();
+    }
+    void OpenPreview() {
+        int index=previewIndex;
+        if(index<0 || !IsLoaded)return;
         var next=new MediaPlayer {IsMuted=true,ScrubbingEnabled=true};
         player=next;
         next.MediaOpened+=delegate {
@@ -139,7 +149,12 @@ public class Carousel : FrameworkElement {
             var bounds=new Rect(x-slant,top,width+slant*2,height);
             var item=items[i];
             drawn.Add(item);
-            if(item.Frame==null)item.Frame=Program.Preview(item,1024);
+            if(item.Frame==null) {
+                var source=PresentationSource.FromVisual(this);
+                double scale=source==null ? 1 : source.CompositionTarget.TransformToDevice.M11;
+                int pixels=Math.Min(1920,Math.Max(1024,(int)(w*.5*scale)));
+                item.Frame=Program.Preview(item,pixels);
+            }
             Brush poster=item.Frame!=null ? (Brush)new ImageBrush(item.Frame){Stretch=Stretch.UniformToFill}
                 : new SolidColorBrush(Color.FromRgb(55,42,61));
             dc.DrawRectangle(poster,null,bounds);
@@ -189,16 +204,26 @@ class Surface : Window {
         content.Children.Add(label);
         SizeChanged+=delegate {caption.MaxWidth=Math.Max(48,ActualWidth*.85-185);label.Margin=new Thickness(0,ActualHeight*.70,0,0);};
     }
-    public void Animate(Wallpaper next,BitmapSource map,double duration) {
+    public void Animate(Wallpaper next,BitmapSource map,double duration,string effect) {
         content.Children.Clear();
         if(next.Frame==null) {
             content.Background=null;
             return;
         }
-        var fx=new Reveal(new ImageBrush(map){Stretch=Stretch.Fill});
+        var fx=map==null ? null : new Reveal(new ImageBrush(map){Stretch=Stretch.Fill});
         var art=new Image {Source=next.Frame,Width=1920,Height=1080,Stretch=Stretch.Fill,Effect=fx};
         var clip=new Viewbox {Stretch=Stretch.UniformToFill,Child=art,ClipToBounds=true};
         content.ClipToBounds=true; content.Children.Add(clip);
+        if (effect=="Crossfade") {
+            art.BeginAnimation(OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(duration)));
+            return;
+        }
+        if (effect=="Wipe") {
+            var rectangle=new RectangleGeometry();
+            art.Clip=rectangle;
+            rectangle.BeginAnimation(RectangleGeometry.RectProperty,new RectAnimation(new Rect(0,0,0,1080),new Rect(0,0,1920,1080),TimeSpan.FromMilliseconds(duration)) {EasingFunction=new CubicEase {EasingMode=EasingMode.EaseInOut}});
+            return;
+        }
         fx.BeginAnimation(Reveal.ProgressProperty,new DoubleAnimation(-.035,1.04,TimeSpan.FromMilliseconds(duration)));
     }
 }
@@ -210,6 +235,7 @@ class Program {
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     internal static readonly JavaScriptSerializer Json=new JavaScriptSerializer { MaxJsonLength=32*1024*1024 };
     static Catalog catalog;
+    internal static bool HoverEnabled {get {return catalog.hover;}}
     static bool applying;
     static readonly List<Surface> surfaces=new List<Surface>();
     static readonly List<Process> requests=new List<Process>();
@@ -307,13 +333,15 @@ class Program {
         if(!File.Exists(item.project))throw new FileNotFoundException("This Workshop wallpaper is no longer installed.",item.project);
         if(!Library.EngineRunning())
             throw new InvalidOperationException("Start Wallpaper Engine, then reopen the picker.");
-        var map=File.Exists(item.atlas)?Load(item.atlas):DefaultMap();
+        var effect = item.effect ?? catalog.effect;
+        var map = effect=="Crossfade" || effect=="Wipe" ? null :
+            effect!="Pixel spread" && File.Exists(item.atlas) ? Load(item.atlas) : DefaultMap();
         item.Frame=Preview(item,1920,true);
         applying=true;
-        double duration=SystemParameters.ClientAreaAnimation?1350:100;
+        double duration=SystemParameters.ClientAreaAnimation ? (catalog.speed=="Quick" ? 800 : catalog.speed=="Slow" ? 2000 : 1350) : 100;
         foreach(var view in surfaces) {
             if(!view.IsVisible)view.Show();
-            view.Animate(item,map,duration);
+            view.Animate(item,map,duration,effect);
             requests.Add(Process.Start(new ProcessStartInfo(catalog.engine,"-control openWallpaper -file \""+item.project+"\" -monitor "+view.Monitor)
                 {UseShellExecute=false,CreateNoWindow=true}));
         }
@@ -351,6 +379,11 @@ class Program {
             if(!owner)return;
             try {
                 SetProcessDpiAwarenessContext(new IntPtr(-4));
+                if(args.Length==2 && args[0]=="--shortcut") {
+                    try { LibraryWindow.Shortcut(args[1]); }
+                    catch { Environment.ExitCode=1; }
+                    return;
+                }
                 catalog=Library.Load();
                 if(args.Contains("--sync")) {string directory; if(Current(catalog.engine).TryGetValue(0,out directory)) {
                     var item=catalog.items.FirstOrDefault(i=>Matches(directory,i));if(item!=null)Palette(item);

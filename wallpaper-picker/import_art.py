@@ -4,6 +4,7 @@ import hashlib
 import json
 import struct
 import subprocess
+import tempfile
 import sys
 import time
 import uuid
@@ -19,7 +20,7 @@ ROOT = Path(__file__).resolve().parent
 SIZE = (1920, 1080)
 
 
-def render(engine, project):
+def render(engine, project, clip=None):
     title = "Sakura import " + uuid.uuid4().hex
     user32 = ctypes.windll.user32
     user32.SetProcessDPIAware()
@@ -40,29 +41,68 @@ def render(engine, project):
         else:
             raise RuntimeError("Wallpaper Engine did not open the preview.")
         time.sleep(2)
-        for _ in range(5):
-            _, _, width, height = win32gui.GetClientRect(hwnd)
-            if width > 0 and height > 0:
-                dc = win32gui.GetDC(hwnd)
-                source = win32ui.CreateDCFromHandle(dc)
-                target = source.CreateCompatibleDC()
-                bitmap = win32ui.CreateBitmap()
-                try:
-                    bitmap.CreateCompatibleBitmap(source, width, height)
-                    target.SelectObject(bitmap)
-                    if user32.PrintWindow(hwnd, target.GetSafeHdc(), 3):
-                        image = Image.frombytes("RGB", (width, height), bitmap.GetBitmapBits(True), "raw", "BGRX")
-                        if any(high - low > 4 for low, high in image.getextrema()):
-                            return ImageOps.fit(image, SIZE, method=Image.Resampling.LANCZOS)
-                finally:
-                    target.DeleteDC()
-                    win32gui.DeleteObject(bitmap.GetHandle())
-                    del source
-                    win32gui.ReleaseDC(hwnd, dc)
-            time.sleep(.5)
+        _, _, width, height = win32gui.GetClientRect(hwnd)
+        dc = win32gui.GetDC(hwnd)
+        source = win32ui.CreateDCFromHandle(dc)
+        target = source.CreateCompatibleDC()
+        bitmap = win32ui.CreateBitmap()
+        try:
+            bitmap.CreateCompatibleBitmap(source, width, height)
+            target.SelectObject(bitmap)
+
+            def grab():
+                if not user32.PrintWindow(hwnd, target.GetSafeHdc(), 3):
+                    raise RuntimeError("Wallpaper Engine could not capture its preview window.")
+                return bitmap.GetBitmapBits(True)
+
+            for _ in range(5):
+                raw = grab()
+                image = Image.frombytes("RGB", (width, height), raw, "raw", "BGRX")
+                if any(high - low > 4 for low, high in image.getextrema()):
+                    if clip:
+                        record_clip(grab, raw, width, height, clip)
+                    return ImageOps.fit(image, SIZE, method=Image.Resampling.LANCZOS)
+                time.sleep(.5)
+        finally:
+            target.DeleteDC()
+            win32gui.DeleteObject(bitmap.GetHandle())
+            del source
+            win32gui.ReleaseDC(hwnd, dc)
         raise RuntimeError("Wallpaper Engine returned an empty frame.")
     finally:
         control("closeWallpaper", "-location", title)
+
+
+def record_clip(grab, first, width, height, destination):
+    from imageio_ffmpeg import get_ffmpeg_exe
+
+    fps = 30
+    frames = fps * 4
+    command = [get_ffmpeg_exe(), "-nostdin", "-loglevel", "error", "-y", "-f", "rawvideo",
+               "-pixel_format", "bgra", "-video_size", f"{width}x{height}", "-framerate", str(fps),
+               "-i", "pipe:0", "-an", "-vf", "scale=1920:1080:force_original_aspect_ratio=increase:flags=lanczos,crop=1920:1080,setsar=1",
+               "-c:v", "libx264", "-threads", "3", "-preset", "veryfast", "-crf", "16",
+               "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(destination)]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as encoder:
+        try:
+            start = time.monotonic()
+            frame = first
+            written = 0
+            while written < frames:
+                # Hold a late frame briefly, then sample again even on a slower encoder.
+                copies = min(frames - written, max(1, min(3, round((time.monotonic() - start) * fps) - written)))
+                for _ in range(copies):
+                    encoder.stdin.write(frame)
+                written += copies
+                if written < frames:
+                    time.sleep(max(0, start + written / fps - time.monotonic()))
+                    frame = grab()
+            encoder.stdin.close()
+            if encoder.wait(timeout=12):
+                raise RuntimeError("Could not encode the wallpaper preview.")
+        finally:
+            if encoder.poll() is None:
+                encoder.kill()
 
 
 def layer_mask(image, package):
@@ -164,7 +204,7 @@ def focal_mask(rgb):
     standout = np.uint8(strength > baseline + .085)
     contours, _ = cv2.findContours(standout, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     height, width = standout.shape
-    best, best_score = None, 0
+    candidates = []
     for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:8]:
         x, y, w, h = cv2.boundingRect(contour)
         if max(w / width, h / height) < .16 or w * h > .76 * width * height:
@@ -185,9 +225,32 @@ def focal_mask(rgb):
             mask = np.zeros_like(labels)
             cv2.drawContours(mask, [region], 0, 1, -1)
             score = np.sum(mask * np.maximum(0, strength - baseline)) / np.sqrt(area)
-            if score > best_score:
-                best, best_score = mask, score
+            # Small patches in an equally detailed scene are usually clothing, text or foliage.
+            around = cv2.dilate(mask, np.ones((33, 33), np.uint8)) - mask
+            nearby = np.mean(strength[around > 0]) if around.any() else 0
+            rx, ry, rw, rh = cv2.boundingRect(region)
+            slender = max(rw, rh) > 5 * min(rw, rh)
+            if area / labels.size < .035 and not slender and nearby > .06:
+                continue
+            if rw > width * .93 or rh > height * .96 or score < .65:
+                continue
+            candidates.append((score, mask))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    score, best = candidates[0]
+    for other_score, other in candidates[1:]:
+        if other_score < .82 * score:
+            break
+        if np.count_nonzero(best & other) < .25 * min(best.sum(), other.sum()):
+            return None
     return best
+
+
+def smooth_mask(mask, size):
+    # Interpolate coverage before tracing at the poster resolution to avoid staircase edges.
+    coverage = cv2.GaussianBlur(mask.astype(np.float32), (3, 3), .65)
+    return np.uint8(cv2.resize(coverage, size, interpolation=cv2.INTER_CUBIC) >= .5)
 
 
 def cutout(image, package=None):
@@ -196,13 +259,24 @@ def cutout(image, package=None):
     except (OSError, ValueError, KeyError, TypeError, struct.error, Image.DecompressionBombError, cv2.error):
         mask = None
     if mask is not None:
-        return cv2.resize(mask, image.size, interpolation=cv2.INTER_NEAREST)
+        return smooth_mask(mask, image.size)
 
     rgb = np.asarray(image.resize((640, 360)))
-    mask = margin_mask(rgb)
+    # A pillarboxed group's black bars are not its background colors.
+    col = np.percentile(rgb.max(axis=2), 95, axis=0)
+    active = np.flatnonzero(col > 12)
+    left, right = 0, rgb.shape[1]
+    if len(active) and active[0] > 8 and active[-1] < right - 9 and len(active) > right * .45:
+        left, right = int(active[0]), int(active[-1]) + 1
+    crop = np.ascontiguousarray(rgb[:, left:right])
+    mask = margin_mask(crop)
     if mask is None:
-        mask = focal_mask(rgb)
-    return cv2.resize(mask, image.size, interpolation=cv2.INTER_NEAREST) if mask is not None else None
+        mask = focal_mask(crop)
+    if mask is None:
+        return None
+    full = np.zeros(rgb.shape[:2], np.uint8)
+    full[:, left:right] = mask
+    return smooth_mask(full, image.size)
 
 
 def margin_mask(rgb):
@@ -217,10 +291,13 @@ def margin_mask(rgb):
     contours, _ = cv2.findContours(seed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
         return None
-    contour = max(contours, key=cv2.contourArea)
+    contours = sorted(contours, key=cv2.contourArea, reverse=True)
+    contour = contours[0]
+    if len(contours) > 1 and cv2.contourArea(contours[1]) >= .82 * cv2.contourArea(contour):
+        return None
     area = cv2.contourArea(contour) / seed.size
     x, y, w, h = cv2.boundingRect(contour)
-    if not .025 < area < .72 or (w > 625 and h > 340) or cv2.contourArea(contour) < .40 * w * h:
+    if not .025 < area < .72 or (w > seed.shape[1] * .95 or h > seed.shape[0] * .95) or cv2.contourArea(contour) < .40 * w * h:
         return None
     mask = np.zeros_like(seed)
     cv2.drawContours(mask, [contour], 0, 1, -1)
@@ -282,29 +359,30 @@ def prepare(engine, project):
     inputs = [project, preview, asset(meta.get("file") or ""), asset("scene.pkg")]
     stamp = [(str(p).casefold(), p.stat().st_mtime_ns) for p in inputs if p]
     key = hashlib.sha256(json.dumps(stamp).encode()).hexdigest()[:32]
-    cache = ROOT / "imports-v3" / key
+    cache = ROOT / "imports-v4" / key
     cache.mkdir(parents=True, exist_ok=True)
-    poster, atlas = cache / "frame.jpg", cache / "reveal-v2.png"
-    if not (poster.exists() and atlas.exists()):
-        kind = str(meta.get("type", "")).lower()
-        if poster.exists():
-            with Image.open(poster) as source:
-                image = source.convert("RGB")
-        elif kind in {"scene", "web", "video"}:
-            image = render(engine, project)
-        elif preview:
-            with Image.open(preview) as source:
-                image = ImageOps.pad(source.convert("RGB"), SIZE, method=Image.Resampling.LANCZOS)
-        else:
-            raise ValueError("This wallpaper has no supported preview.")
-        cv2.setNumThreads(2)
-        mask = cutout(image, asset("scene.pkg") if kind == "scene" else None)
-        if not poster.exists():
-            image.save(cache / "frame.tmp", format="JPEG", quality=95)
-            (cache / "frame.tmp").replace(poster)
-        reveal_map(image, mask).save(cache / "reveal.tmp", format="PNG")
-        (cache / "reveal.tmp").replace(atlas)
-    return dict(poster=str(poster), atlas=str(atlas))
+    kind = str(meta.get("type", "")).lower()
+    poster, atlas = cache / "frame.jpg", cache / "reveal.png"
+    clip = cache / "hover.mp4" if kind in {"scene", "web"} else None
+    if not (poster.exists() and atlas.exists() and (clip is None or clip.exists())):
+        with tempfile.TemporaryDirectory(dir=cache) as temp:
+            pending = Path(temp)
+            if kind in {"scene", "web", "video"}:
+                image = render(engine, project, pending / clip.name if clip else None)
+            elif preview:
+                with Image.open(preview) as source:
+                    image = ImageOps.pad(source.convert("RGB"), SIZE, method=Image.Resampling.LANCZOS)
+            else:
+                raise ValueError("This wallpaper has no supported preview.")
+            cv2.setNumThreads(2)
+            mask = cutout(image, asset("scene.pkg") if kind == "scene" else None)
+            image.save(pending / poster.name, quality=97, subsampling=0)
+            reveal_map(image, mask).save(pending / atlas.name)
+            for output in (poster, atlas, clip):
+                if output:
+                    (pending / output.name).replace(output)
+    motion = clip or (asset(meta.get("file") or "") if kind == "video" else None)
+    return dict(poster=str(poster), atlas=str(atlas), motion=str(motion) if motion else None)
 
 
 if __name__ == "__main__":
