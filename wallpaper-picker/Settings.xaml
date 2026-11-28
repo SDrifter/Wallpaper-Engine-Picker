@@ -8,7 +8,7 @@
     </Grid>
     <Grid Margin="0,0,0,12">
       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="215"/></Grid.ColumnDefinitions>
-      <StackPanel><Label Target="{Binding ElementName=StyleChoice}" Content="_Effect" Padding="0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"/><TextBlock Text="Automatic outlines a clear subject or uses pixel spread." TextWrapping="Wrap" Opacity=".76"/></StackPanel>
+      <StackPanel><Label Target="{Binding ElementName=StyleChoice}" Content="_Effect" Padding="0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"/><TextBlock Text="Outline traces the subject. Scenes without a clear subject use pixel spread." TextWrapping="Wrap" Opacity=".76"/></StackPanel>
       <ComboBox Name="StyleChoice" Grid.Column="1" VerticalAlignment="Center" MinHeight="30" AutomationProperties.Name="Transition effect"/>
     </Grid>
     <Grid Margin="0,0,0,16">

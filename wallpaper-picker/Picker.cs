@@ -26,7 +26,7 @@ public class Wallpaper {
     [ScriptIgnore]
     public BitmapSource Frame;
 }
-public class Catalog { public string engine, effect="Automatic", speed="Standard"; public bool hover=true; public Wallpaper[] items; }
+public class Catalog { public string engine, effect="Outline", speed="Standard"; public bool hover=true; public Wallpaper[] items; }
 
 public class Reveal : ShaderEffect {
     public static readonly DependencyProperty InputProperty = RegisterPixelShaderSamplerProperty("Input", typeof(Reveal), 0);

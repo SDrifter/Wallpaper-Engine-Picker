@@ -84,7 +84,7 @@ partial class LibraryWindow {
         var speed = (ComboBox)panel.FindName("SpeedChoice");
         var hover = (CheckBox)panel.FindName("HoverChoice");
         var scope = (ComboBox)panel.FindName("ScopeChoice");
-        var modes = new[] {"Automatic", "Pixel spread", "Crossfade", "Wipe"};
+        var modes = new[] {"Outline", "Pixel spread", "Crossfade", "Wipe"};
         Wallpaper target = null;
         bool updating = false;
         Action refresh = delegate {

@@ -105,10 +105,83 @@ def record_clip(grab, first, width, height, destination):
                 encoder.kill()
 
 
+def lz4_pixels(data, expected):
+    # TEX stores independent LZ4 blocks without a frame header.
+    out = bytearray()
+    index = 0
+
+    def length(value):
+        nonlocal index
+        if value == 15:
+            while index < len(data):
+                extra = data[index]
+                index += 1
+                value += extra
+                if extra != 255:
+                    break
+            else:
+                raise ValueError("Incomplete texture length")
+        return value
+
+    while index < len(data):
+        token = data[index]
+        index += 1
+        literals = length(token >> 4)
+        if index + literals > len(data) or len(out) + literals > expected:
+            raise ValueError("Invalid texture literal")
+        out.extend(data[index:index + literals])
+        index += literals
+        if index == len(data):
+            break
+        if index + 2 > len(data):
+            raise ValueError("Incomplete texture offset")
+        offset = int.from_bytes(data[index:index + 2], "little")
+        index += 2
+        count = length(token & 15) + 4
+        if not 0 < offset <= len(out) or len(out) + count > expected:
+            raise ValueError("Invalid texture match")
+        start = len(out) - offset
+        chunk = out[start:start + min(count, offset)]
+        out.extend((chunk * ((count + len(chunk) - 1) // len(chunk)))[:count])
+    if len(out) != expected:
+        raise ValueError("Incomplete texture block")
+    return bytes(out)
+
+
+def layer_texture(data):
+    import io
+    png = data.find(b"\x89PNG\r\n\x1a\n", 0, 160)
+    if png >= 0:
+        return Image.open(io.BytesIO(data[png:]))
+    if len(data) < 87 or data[46:55] != b"TEXB0003\0":
+        return None
+    fmt, _, full_w, full_h, art_w, art_h = struct.unpack_from("<6I", data, 18)
+    frames, encoding, levels = struct.unpack_from("<3I", data, 55)
+    if fmt != 4 or frames != 1 or encoding != 0xffffffff or not 1 <= levels <= 18:
+        return None
+    pos = 67
+    for level in range(levels):
+        w, h, compressed, unpacked, size = struct.unpack_from("<5I", data, pos)
+        pos += 20
+        if not (0 < w <= 32768 and 0 < h <= 32768 and pos + size <= len(data)):
+            return None
+        if max(w, h) <= 1024 or level == levels - 1:
+            expected = ((w + 3) // 4) * ((h + 3) // 4) * 16
+            if expected > 4_194_304 or not (0 < art_w <= full_w and 0 < art_h <= full_h):
+                return None
+            raw = data[pos:pos + size]
+            if compressed == 1 and unpacked == expected:
+                raw = lz4_pixels(raw, expected)
+            elif compressed or len(raw) != expected:
+                return None
+            texture = Image.frombytes("RGBA", (w, h), raw, "bcn", (3, "DXT5"))
+            return texture.crop((0, 0, max(1, round(w * art_w / full_w)), max(1, round(h * art_h / full_h))))
+        pos += size
+    return None
+
+
 def layer_mask(image, package):
     """Align a transparent scene texture to the actual render using ORB corner matches."""
-    import io
-
     if not package or not package.is_file():
         return None
     with package.open("rb") as source:
@@ -155,19 +228,22 @@ def layer_mask(image, package):
             seen.add(model)
             if len(seen) > 32:
                 break
-            # Embedded source PNGs retain the author's transparency.
+            # Both embedded PNG and BC3 textures can retain the original silhouette.
             key = "materials/" + Path(model).stem + ".tex"
             if key not in entries:
                 continue
             offset, length = entries[key]
             source.seek(base + offset)
-            start = source.read(min(160, length)).find(b"\x89PNG\r\n\x1a\n")
-            if start < 0:
+            header = source.read(min(160, length))
+            if b"\x89PNG\r\n\x1a\n" not in header and not (len(header) >= 87 and header[18] == 4):
                 continue
-            data = read(key, 32_000_000)
-            if not data:
+            try:
+                texture = layer_texture(read(key, 32_000_000))
+            except (ValueError, OSError, struct.error, Image.DecompressionBombError):
                 continue
-            with Image.open(io.BytesIO(data[start:])) as texture:
+            if texture is None:
+                continue
+            with texture:
                 if texture.mode != "RGBA" or texture.width * texture.height > 20_000_000:
                     continue
                 texture.thumbnail((960, 540), Image.Resampling.LANCZOS)
@@ -193,6 +269,82 @@ def layer_mask(image, package):
             if .001 < area < .75 and score > best_score:
                 best, best_score = mask, score
         return best
+
+
+def reflection_bottom(rgb, bounds):
+    """Locate a weaker reflected copy of a wide foreground object on a horizontal surface."""
+    x, y, w, h = bounds
+    if w < 1.35 * h or h < 30:
+        return None
+    gray = cv2.cvtColor(rgb[y:y+h, x:x+w], cv2.COLOR_RGB2GRAY).astype(np.float32)
+    detail = cv2.GaussianBlur(gray, (0, 0), 2) - cv2.GaussianBlur(gray, (0, 0), 9)
+    best_score, seam = .70, None
+    for row in range(int(h * .38), int(h * .74)):
+        extent = min(row, h - row)
+        gap = max(1, int(extent * .12))
+        top = detail[row-extent:row-gap]
+        lower = detail[row+gap:row+extent]
+        if lower.std() >= top.std() * .92:
+            continue
+        a, b = top.mean(axis=0), lower.mean(axis=0)
+        a -= a.mean()
+        b -= b.mean()
+        score = np.dot(a, b) / max(1., np.linalg.norm(a) * np.linalg.norm(b))
+        if score > best_score:
+            best_score, seam = score, y + row
+    return None if seam is None else seam + max(2, round(h * .055))
+
+
+def contrast_mask(rgb):
+    """Look for a dominant region that differs from both its neighborhood and the background."""
+    h, w = rgb.shape[:2]
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    color = cv2.GaussianBlur(lab, (0, 0), 4)
+    weights = np.float32([1, 1.6, 1.6])
+    rows = np.linalg.norm((color - np.median(color, axis=1)[:, None]) * weights, axis=2)
+    surround = np.linalg.norm((color - cv2.GaussianBlur(color, (0, 0), 22)) * weights, axis=2)
+    y, x = np.ogrid[:h, :w]
+    saliency = cv2.GaussianBlur(rows * surround, (0, 0), 4)
+    saliency *= np.exp(-1.7 * ((x / w - .5) ** 2 + (y / h - .5) ** 2))
+    seed = np.uint8(saliency > max(100, np.percentile(saliency, 95)))
+    seed = cv2.morphologyEx(seed, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 13)))
+    contours, _ = cv2.findContours(seed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    ranked = []
+    for contour in contours:
+        x, y, width, height = cv2.boundingRect(contour)
+        if cv2.contourArea(contour) < .007 * h * w or max(width/w, height/h) < .13:
+            continue
+        if x == 0 or y == 0 or x + width == w or y + height == h:
+            continue
+        score = float(saliency[y:y+height, x:x+width].sum())
+        ranked.append((score, (x, y, width, height)))
+    ranked.sort(reverse=True)
+    if not ranked or (len(ranked) > 1 and ranked[1][0] > .60 * ranked[0][0]):
+        return None
+    x, y, width, height = ranked[0][1]
+    left, top = max(1, x-10), max(1, y-12)
+    right, bottom = min(w-1, x+width+10), min(h-1, y+height+12)
+    labels = np.zeros((h, w), np.uint8)
+    cv2.grabCut(rgb, labels, (left, top, right-left, bottom-top), np.zeros((1,65)), np.zeros((1,65)), 4, cv2.GC_INIT_WITH_RECT)
+    regions, _ = cv2.findContours(labels % 2, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not regions:
+        return None
+    contour = max(regions, key=cv2.contourArea)
+    if cv2.contourArea(contour) < .14 * width * height:
+        return None
+    floor = reflection_bottom(rgb, cv2.boundingRect(contour))
+    if floor is not None and floor > top:
+        cv2.grabCut(rgb, labels, (left, top, right-left, floor-top), np.zeros((1,65)), np.zeros((1,65)), 3, cv2.GC_INIT_WITH_RECT)
+        regions, _ = cv2.findContours(labels % 2, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if regions:
+            contour = max(regions, key=cv2.contourArea)
+    mask = np.zeros_like(labels)
+    cv2.drawContours(mask, [contour], 0, 1, -1)
+    edges = cv2.Canny(rgb, 35, 80) > 0
+    ring = (cv2.dilate(mask, np.ones((35, 35), np.uint8)) - mask) > 0
+    if ring.any() and edges[ring].mean() > .15 and edges[mask > 0].mean() < edges[ring].mean() * 1.30:
+        return None
+    return mask
 
 
 def focal_mask(rgb):
@@ -272,6 +424,17 @@ def cutout(image, package=None):
     mask = margin_mask(crop)
     if mask is None:
         mask = focal_mask(crop)
+        color = contrast_mask(crop)
+        if mask is None:
+            mask = color
+        elif color is not None and np.count_nonzero(mask & color) < .15 * min(mask.sum(), color.sum()):
+            # Prefer an isolated, central color subject over unrelated peripheral texture.
+            cy, cx = np.array(crop.shape[:2]) / 2
+            def eccentricity(region):
+                y, x = np.nonzero(region)
+                return np.hypot((x.mean() - cx) / cx, (y.mean() - cy) / cy)
+            if eccentricity(color) + .30 < eccentricity(mask):
+                mask = color
     if mask is None:
         return None
     full = np.zeros(rgb.shape[:2], np.uint8)
@@ -393,13 +556,14 @@ def prepare(engine, project):
     cache = ROOT / "imports-v4" / key
     cache.mkdir(parents=True, exist_ok=True)
     kind = str(meta.get("type", "")).lower()
-    poster, atlas = cache / "scan-frame.jpg", cache / "reveal-verified.png"
+    poster, atlas = cache / "outline-frame.jpg", cache / "outline-v1.png"
     clip = cache / "hover.mp4" if kind in {"scene", "web"} else None
     if not (poster.exists() and atlas.exists() and (clip is None or clip.exists())):
         with tempfile.TemporaryDirectory(dir=cache) as temp:
             pending = Path(temp)
-            prior = cache / "frame.jpg"
-            if prior.exists() and clip and clip.exists():
+            prior = next((cache / name for name in ("scan-frame.jpg", "frame.jpg")
+                          if (cache / name).exists()), None)
+            if prior and (clip is None or clip.exists()):
                 with Image.open(prior) as source:
                     image = source.convert("RGB")
             elif kind in {"scene", "web", "video"}:
@@ -411,6 +575,8 @@ def prepare(engine, project):
                 raise ValueError("This wallpaper has no supported preview.")
             cv2.setNumThreads(2)
             sample = (pending / clip.name if (pending / clip.name).exists() else clip) if clip else None
+            if kind == "video":
+                sample = asset(meta.get("file") or "")
             image, mask = scan_clip(image, asset("scene.pkg") if kind == "scene" else None, sample)
             image.save(pending / poster.name, quality=97, subsampling=0)
             reveal_map(image, mask).save(pending / atlas.name)

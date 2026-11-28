@@ -19,6 +19,9 @@ static class Library {
         var catalog = Program.Json.Deserialize<Catalog>(File.ReadAllText(CatalogPath));
         if (catalog == null || catalog.items == null || catalog.items.Any(item => item == null || string.IsNullOrWhiteSpace(item.project)))
             throw new InvalidDataException("Your wallpaper catalog could not be read. You can restore catalog.json from catalog.json.bak in the picker folder.");
+        if (catalog.effect == "Automatic") catalog.effect = "Outline";
+        foreach (var item in catalog.items)
+            if (item.effect == "Automatic") item.effect = "Outline";
         return catalog;
     }
 
@@ -33,7 +36,7 @@ static class Library {
         var oldMap = item.atlas != null && item.atlas.StartsWith(Path.Combine(Program.Root, "imports-v3") + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase);
         bool singleFrameMap = item.atlas != null && item.atlas.StartsWith(Path.Combine(Program.Root, "imports-v4") + Path.DirectorySeparatorChar,
-            StringComparison.OrdinalIgnoreCase) && Paths.Equals(Path.GetFileName(item.atlas),"reveal.png");
+            StringComparison.OrdinalIgnoreCase) && !Paths.Equals(Path.GetFileName(item.atlas),"outline-v1.png");
         return File.Exists(item.project) && (singleFrameMap || oldMap || (item.motion != null && !File.Exists(item.motion)) || !File.Exists(item.atlas) || !File.Exists(item.photo) || !File.Exists(item.poster));
     }
 

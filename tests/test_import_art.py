@@ -10,6 +10,23 @@ import numpy as np
 from PIL import Image
 
 worker = runpy.run_path(str(Path(__file__).resolve().parents[1] / "wallpaper-picker" / "import_art.py"))
+# Two DXT5 blocks with opposite alpha, wrapped in the scene's compressed texture format.
+blocks = b"".join(bytes([alpha, 255 - alpha]) + bytes(6) + struct.pack("<HHI", 65535, 0, 0)
+                  for alpha in (255, 0))
+packed = bytes([0xf0, len(blocks) - 15]) + blocks
+tex = (b"TEXV0005\0TEXI0001\0" + struct.pack("<7I", 4, 2, 8, 4, 8, 4, 0) +
+       b"TEXB0003\0" + struct.pack("<3I", 1, 0xffffffff, 1) +
+       struct.pack("<5I", 8, 4, 1, len(blocks), len(packed)) + packed)
+alpha = np.asarray(worker["layer_texture"](tex))[:, :, 3]
+assert (alpha[:, :4] == 255).all() and (alpha[:, 4:] == 0).all()
+assert worker["lz4_pixels"](b"\x11A\x01\x00", 6) == b"AAAAAA"
+for invalid in (b"\x00\x00\x00", b"\xf0\xff"):
+    try:
+        worker["lz4_pixels"](invalid, 4)
+    except ValueError:
+        continue
+    raise AssertionError("Malformed texture block was accepted")
+
 rng = np.random.default_rng(12)
 texture = np.zeros((180, 260, 4), np.uint8)
 texture[12:168, 15:245, :3] = rng.integers(0, 220, (156, 230, 3))
