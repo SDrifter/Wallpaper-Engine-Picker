@@ -28,3 +28,4 @@ $fx="$env:windir\Microsoft.NET\Framework64\v4.0.30319"
 $refs=@('WindowsBase','PresentationCore','PresentationFramework') | ForEach-Object { "/r:$fx\WPF\$_.dll" }
 & "$fx/csc.exe" /nologo /optimize+ /codepage:65001 /target:winexe /platform:x64 "/resource:$PSScriptRoot\LibraryTheme.xaml,LibraryTheme.xaml" "/out:$dest\SakuraWallpaperPicker.exe" $refs /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Xaml.dll "$PSScriptRoot\Picker.cs" "$PSScriptRoot\Library.cs"
 if($LASTEXITCODE){throw 'Picker build failed'}
+Copy-Item -LiteralPath "$PSScriptRoot/import_art.py" -Destination $dest -Force

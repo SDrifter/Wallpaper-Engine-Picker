@@ -7,7 +7,7 @@ Build a quick-access wallpaper collection from projects you already use in Wallp
 ## Get started
 
 1. Install and open **Wallpaper Engine** on a Windows 10 or 11 x64 PC. Subscribe to the wallpapers you want in Steam Workshop and let Steam finish downloading them.
-2. Download this repository as a ZIP, extract it, and double-click **Install.cmd**. Setup installs in your Windows user account. It uses the .NET Framework compiler and DirectX shader compiler included with Windows.
+2. Download this repository as a ZIP, extract it, and double-click **Install.cmd**. Setup installs in your Windows user account. The first install needs internet access to set up a small Python environment with OpenCV, Pillow, NumPy and Windows capture support.
 3. In **Sakura Wallpaper Library**, search your installed projects and choose **Add to picker**. You can also apply a wallpaper in Wallpaper Engine first and choose **Add current wallpaper** in Sakura. For a project outside the detected folders, select its `project.json` with **Browse for project**.
 4. Choose **Save and open picker**. Use the arrow keys or scroll to browse, **Enter** to apply, and **Esc** to close. **Manage library** or **F2** takes you back to add or remove entries. You can also open either app from the Start menu.
 
@@ -15,7 +15,8 @@ To register **Ctrl+Alt+W** through a Start menu shortcut, run `powershell.exe -N
 
 ## Previews and desktop behavior
 
-- The picker uses each project's supplied thumbnail and plays supported video wallpapers silently on hover. Scene and web projects use a still preview in the picker, then run in Wallpaper Engine when applied. Existing prepared preview clips and custom transition maps remain supported.
+- Saving a new scene, web or video project captures a 1080p frame in a temporary Wallpaper Engine preview window. Keep Wallpaper Engine running until the library finishes saving. The picker caches the frame and its reveal map locally. Supported videos and existing preview clips play silently on hover.
+- The importer looks for a transparent PNG layer that matches the rendered scene. For flattened art it estimates a silhouette from foreground and background colors. A distinct subject gets an outline-first reveal. Artwork without a clear silhouette gets the pixel transition. This runs once per import and uses no AI model or online image service.
 - The picker applies the same wallpaper to every monitor. Use Wallpaper Engine's separate-wallpaper-per-monitor layout. Wallpaper Engine stays in charge of playback.
 - Removing an entry only removes it from the picker. Your Steam subscription and project files stay in Wallpaper Engine. Sakura stores its catalog in `%LOCALAPPDATA%\SakuraWallpaperPicker`.
 - Existing compatible Sakura top bar and dock installations can use the wallpaper colors. The picker works on its own with the standard Windows desktop.

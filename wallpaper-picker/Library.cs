@@ -29,6 +29,34 @@ static class Library {
         else File.Move(pending, CatalogPath);
     }
 
+    internal static bool NeedsArtwork(Wallpaper item) {
+        return File.Exists(item.project) && (!File.Exists(item.atlas) || !File.Exists(item.photo) || !File.Exists(item.poster));
+    }
+
+    internal static void PrepareArtwork(string engine, Wallpaper item) {
+        if (!IsEngine(engine) || !EngineRunning())
+            throw new InvalidOperationException("Open Wallpaper Engine, then save again to prepare the wallpaper.");
+        var python = Path.Combine(Program.Root, @"import-runtime\Scripts\python.exe");
+        var worker = Path.Combine(Program.Root, "import_art.py");
+        if (!File.Exists(python) || !File.Exists(worker))
+            throw new FileNotFoundException("Run Install.cmd to install the wallpaper import tools.");
+        string args = "-I " + string.Join(" ", new[] {worker, engine, item.project}.Select(path => "\"" + path + "\""));
+        var start = new ProcessStartInfo(python,args) { UseShellExecute=false, CreateNoWindow=true,
+            RedirectStandardOutput=true, RedirectStandardError=true };
+        using (var process = Process.Start(start)) {
+            var errors = process.StandardError.ReadToEndAsync();
+            var output = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            if (process.ExitCode != 0) throw new IOException(errors.Result.Trim());
+            var files = Program.Json.Deserialize<Dictionary<string,string>>(output);
+            if (!File.Exists(files["poster"]) || !File.Exists(files["atlas"]))
+                throw new IOException("The wallpaper preview was not saved. Try saving again.");
+            item.photo = item.poster = item.lockPhoto = files["poster"];
+            item.atlas = files["atlas"];
+            item.Frame = null;
+        }
+    }
+
     static IEnumerable<string> SteamLibraries() {
         string steam = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam");
@@ -159,6 +187,7 @@ class LibraryWindow : Window {
 
     internal LibraryWindow(Catalog catalog) {
         this.catalog = catalog;
+        Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { e.Cancel = preparing; };
         selected = catalog.items.ToList();
         Title = "Sakura Wallpaper Library";
         Width = 912; Height = 630; MinWidth = 720; MinHeight = 500;
@@ -368,15 +397,30 @@ class LibraryWindow : Window {
         if (selected.Count > 0) favorites.SelectedIndex = 0; else ShowPreview(null);
     }
 
-    void Save(bool open) {
+    bool preparing;
+
+    async void Save(bool open) {
+        if (preparing) return;
         if (open && (selected.Count == 0 || !Library.IsEngine(catalog.engine))) {
             status.Text = "Choose Wallpaper Engine and add a wallpaper to open the picker.";
             return;
         }
         catalog.items = selected.ToArray();
-        try { Library.Save(catalog); }
-        catch (IOException error) { status.Text = error.Message; return; }
-        catch (UnauthorizedAccessException error) { status.Text = error.Message; return; }
+        preparing = true;
+        IsEnabled = false;
+        try {
+            foreach (var item in selected.Where(Library.NeedsArtwork)) {
+                status.Text = "Preparing preview and outline for " + item.title + "…";
+                await System.Threading.Tasks.Task.Run(() => Library.PrepareArtwork(catalog.engine,item));
+            }
+            Library.Save(catalog);
+        } catch (Exception error) {
+            status.Text = error.Message;
+            return;
+        } finally {
+            preparing = false;
+            IsEnabled = true;
+        }
         OpenPicker = open;
         Close();
     }
