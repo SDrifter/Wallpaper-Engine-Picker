@@ -38,7 +38,8 @@ if ($oldHotkey) { $picker.Hotkey = '' }
 $picker.Save()
 if ($Hotkey -or $oldHotkey) {
     $combo = if ($Hotkey) { 'CTRL+ALT+W' } else { $oldHotkey }
-    $register = Start-Process $exe -ArgumentList @('--shortcut',$combo) -WindowStyle Hidden -PassThru -Wait
+    $register = Start-Process $exe -ArgumentList @('--shortcut',$combo) -WindowStyle Hidden -PassThru
+    $register.WaitForExit()
     if ($register.ExitCode) {
         if ($oldHotkey) { $picker.Hotkey = $oldHotkey; $picker.Save() }
         Write-Warning 'That shortcut is in use. You can select another in Settings.'
