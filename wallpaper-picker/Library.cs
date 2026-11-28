@@ -32,7 +32,9 @@ static class Library {
     internal static bool NeedsArtwork(Wallpaper item) {
         var oldMap = item.atlas != null && item.atlas.StartsWith(Path.Combine(Program.Root, "imports-v3") + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase);
-        return File.Exists(item.project) && (oldMap || (item.motion != null && !File.Exists(item.motion)) || !File.Exists(item.atlas) || !File.Exists(item.photo) || !File.Exists(item.poster));
+        bool singleFrameMap = item.atlas != null && item.atlas.StartsWith(Path.Combine(Program.Root, "imports-v4") + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase) && Paths.Equals(Path.GetFileName(item.atlas),"reveal.png");
+        return File.Exists(item.project) && (singleFrameMap || oldMap || (item.motion != null && !File.Exists(item.motion)) || !File.Exists(item.atlas) || !File.Exists(item.photo) || !File.Exists(item.poster));
     }
 
     internal static void PrepareArtwork(string engine, Wallpaper item) {

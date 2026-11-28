@@ -345,6 +345,37 @@ def reveal_map(image,mask):
     return Image.fromarray(np.dstack((np.uint8(np.clip(reveal,0,1)*255),phase,edge)))
 
 
+def scan_clip(image, package, clip):
+    first = cutout(image, package)
+    if clip is None:
+        return image, first
+    candidates = []
+    if first is not None:
+        candidates.append((image, first))
+    video = cv2.VideoCapture(str(clip))
+    try:
+        total = video.get(cv2.CAP_PROP_FRAME_COUNT)
+        sampled = False
+        for fraction in (.23, .56, .82):
+            video.set(cv2.CAP_PROP_POS_FRAMES, int(total * fraction))
+            ok, bgr = video.read()
+            if not ok:
+                continue
+            sampled = True
+            frame = ImageOps.fit(Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)), image.size)
+            mask = cutout(frame, package)
+            if mask is None:
+                continue
+            for previous, outline in candidates:
+                overlap = np.count_nonzero(outline & mask)
+                if overlap > .52 * np.count_nonzero(outline | mask):
+                    return previous, outline
+            candidates.append((frame, mask))
+        return image, None if sampled else first
+    finally:
+        video.release()
+
+
 def prepare(engine, project):
     project = Path(project).resolve(strict=True)
     if project.name.lower() != "project.json":
@@ -362,12 +393,16 @@ def prepare(engine, project):
     cache = ROOT / "imports-v4" / key
     cache.mkdir(parents=True, exist_ok=True)
     kind = str(meta.get("type", "")).lower()
-    poster, atlas = cache / "frame.jpg", cache / "reveal.png"
+    poster, atlas = cache / "scan-frame.jpg", cache / "reveal-verified.png"
     clip = cache / "hover.mp4" if kind in {"scene", "web"} else None
     if not (poster.exists() and atlas.exists() and (clip is None or clip.exists())):
         with tempfile.TemporaryDirectory(dir=cache) as temp:
             pending = Path(temp)
-            if kind in {"scene", "web", "video"}:
+            prior = cache / "frame.jpg"
+            if prior.exists() and clip and clip.exists():
+                with Image.open(prior) as source:
+                    image = source.convert("RGB")
+            elif kind in {"scene", "web", "video"}:
                 image = render(engine, project, pending / clip.name if clip else None)
             elif preview:
                 with Image.open(preview) as source:
@@ -375,11 +410,12 @@ def prepare(engine, project):
             else:
                 raise ValueError("This wallpaper has no supported preview.")
             cv2.setNumThreads(2)
-            mask = cutout(image, asset("scene.pkg") if kind == "scene" else None)
+            sample = (pending / clip.name if (pending / clip.name).exists() else clip) if clip else None
+            image, mask = scan_clip(image, asset("scene.pkg") if kind == "scene" else None, sample)
             image.save(pending / poster.name, quality=97, subsampling=0)
             reveal_map(image, mask).save(pending / atlas.name)
             for output in (poster, atlas, clip):
-                if output:
+                if output and (pending / output.name).exists():
                     (pending / output.name).replace(output)
     motion = clip or (asset(meta.get("file") or "") if kind == "video" else None)
     return dict(poster=str(poster), atlas=str(atlas), motion=str(motion) if motion else None)

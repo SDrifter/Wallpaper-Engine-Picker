@@ -65,3 +65,15 @@ ambiguous[80:270,70:170] = (190,70,85)
 ambiguous[80:270,470:570] = (190,70,85)
 assert worker["cutout"](Image.fromarray(ambiguous)) is None
 print("Equal competing subjects select the pixel transition.")
+# A blank opening frame must not erase a subject that persists in the recording.
+import cv2
+with tempfile.TemporaryDirectory() as folder:
+    movie = Path(folder) / "sample.avi"
+    writer = cv2.VideoWriter(str(movie), cv2.VideoWriter_fourcc(*"MJPG"), 12, photo.size)
+    assert writer.isOpened()
+    for _ in range(12):
+        writer.write(cv2.cvtColor(np.asarray(photo), cv2.COLOR_RGB2BGR))
+    writer.release()
+    sample, tracked = worker["scan_clip"](blank, None, movie)
+    assert tracked is not None and tracked[110, 417] and sample.size == photo.size
+print("Repeated subject recovered after a blank opening frame.")
