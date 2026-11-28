@@ -1,0 +1,28 @@
+@property --wallpaper {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #ffa5cf;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html[data-wallpaper] {transition: --wallpaper 320ms ease-out;}
+}
+html[data-wallpaper] body {
+  --accent: var(--wallpaper);
+  --pink: var(--wallpaper);
+  --line: color-mix(in srgb, var(--wallpaper) 52%, #251f29);
+  --surface: color-mix(in srgb, var(--wallpaper) 11%, #16131a);
+  --hover: color-mix(in srgb, var(--wallpaper) 29%, #16131a);
+  --text-main: color-mix(in srgb, var(--wallpaper) 18%, white);
+  --text: var(--text-main);
+}
+html[data-wallpaper] :is(.app .fill-flow.relative-x.pad-5 > div, .dock .dock-surface) {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--wallpaper) 18%, #19161d), var(--surface));
+  border-color: var(--line);
+  box-shadow: inset 0 1px color-mix(in srgb, var(--wallpaper) 23%, transparent), 0 1px 5px #12101655;
+}
+html[data-wallpaper] :is(.sakura-playback-symbol, .sakura-stat p, #launcher, #add-app) {color:var(--wallpaper);}
+html[data-wallpaper] :is(.focus-marker,.running-dot,.codex-emblem::before) {background:var(--wallpaper);box-shadow:none;}
+html[data-wallpaper] .dock button[aria-pressed="true"],html[data-wallpaper] .shortcut-glow {
+  background:var(--hover);border-color:var(--line);box-shadow:inset 0 0 0 1px var(--line);
+}
+html[data-wallpaper] .dock .fixed-divider {background:var(--line);}

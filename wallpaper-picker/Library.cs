@@ -1,0 +1,383 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Media;
+using Microsoft.Win32;
+
+static class Library {
+    static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
+    static string CatalogPath { get { return Path.Combine(Program.Root, "catalog.json"); } }
+
+    internal static Catalog Load() {
+        if (!File.Exists(CatalogPath)) return new Catalog { items = new Wallpaper[0] };
+        var catalog = Program.Json.Deserialize<Catalog>(File.ReadAllText(CatalogPath));
+        if (catalog == null || catalog.items == null || catalog.items.Any(item => item == null || string.IsNullOrWhiteSpace(item.project)))
+            throw new InvalidDataException("Your wallpaper catalog could not be read. You can restore catalog.json from catalog.json.bak in the picker folder.");
+        return catalog;
+    }
+
+    internal static void Save(Catalog catalog) {
+        var pending = CatalogPath + ".new";
+        File.WriteAllText(pending, Program.Json.Serialize(catalog));
+        if (File.Exists(CatalogPath)) File.Replace(pending, CatalogPath, CatalogPath + ".bak");
+        else File.Move(pending, CatalogPath);
+    }
+
+    static IEnumerable<string> SteamLibraries() {
+        string steam = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam");
+        steam = Path.GetFullPath(steam);
+        yield return steam;
+        var index = Path.Combine(steam, "steamapps", "libraryfolders.vdf");
+        if (!File.Exists(index)) yield break;
+        foreach (Match match in Regex.Matches(File.ReadAllText(index), @"(?m)^\s*""(?:path|\d+)""\s*""([^""\r\n]+)""")) {
+            string path = match.Groups[1].Value.Replace(@"\\", @"\");
+            if (Directory.Exists(path)) yield return Path.GetFullPath(path);
+        }
+    }
+
+    internal static bool IsEngine(string path) {
+        return File.Exists(path) && (Paths.Equals(Path.GetFileName(path), "wallpaper64.exe")
+            || Paths.Equals(Path.GetFileName(path), "wallpaper32.exe"));
+    }
+
+    internal static bool EngineRunning() {
+        return new[] {"wallpaper64", "wallpaper32"}.Any(name => {
+            var processes = Process.GetProcessesByName(name);
+            foreach (var process in processes) process.Dispose();
+            return processes.Length > 0;
+        });
+    }
+
+    internal static string FindEngine() {
+        foreach (var name in new[] {"wallpaper64", "wallpaper32"}) {
+            foreach (var process in Process.GetProcessesByName(name)) {
+                using (process) {
+                    try {
+                        var exe = process.MainModule.FileName;
+                        if (IsEngine(exe)) return exe;
+                    } catch (System.ComponentModel.Win32Exception) { } catch (InvalidOperationException) { }
+                }
+            }
+        }
+        return SteamLibraries().SelectMany(root => new[] {"wallpaper64.exe", "wallpaper32.exe"}
+            .Select(name => Path.Combine(root, "steamapps", "common", "wallpaper_engine", name)))
+            .FirstOrDefault(IsEngine);
+    }
+
+    internal static Wallpaper ReadProject(string path) {
+        path = Path.GetFullPath(path);
+        var folder = Path.GetDirectoryName(path);
+        var metadata = Program.Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
+        if (metadata == null || !Paths.Equals(Path.GetFileName(path), "project.json"))
+            throw new ArgumentException("Select a Wallpaper Engine project.json file.");
+        string title = Field(metadata, "title");
+        string type = Field(metadata, "type");
+        if (string.IsNullOrWhiteSpace(type) || string.IsNullOrWhiteSpace(Field(metadata, "file")))
+            throw new ArgumentException("The project is missing its wallpaper type or file.");
+        var poster = ProjectFile(folder, Field(metadata, "preview"));
+        var motion = string.Equals(type, "video", StringComparison.OrdinalIgnoreCase)
+            ? ProjectFile(folder, Field(metadata, "file")) : null;
+        return new Wallpaper {
+            project = path,
+            id = Path.GetFileName(folder),
+            title = string.IsNullOrWhiteSpace(title) ? Path.GetFileName(folder) : title,
+            poster = poster,
+            photo = poster,
+            lockPhoto = poster,
+            motion = motion
+        };
+    }
+
+    static string Field(Dictionary<string, object> metadata, string key) {
+        object value;
+        return metadata.TryGetValue(key, out value) ? value as string : null;
+    }
+
+    static string ProjectFile(string folder, string file) {
+        if (string.IsNullOrWhiteSpace(file)) return null;
+        var path = Path.GetFullPath(Path.Combine(folder, file));
+        return path.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            && File.Exists(path) ? path : null;
+    }
+
+    internal static IEnumerable<Wallpaper> Discover(string engine) {
+        string basePath = Path.GetDirectoryName(engine);
+        var roots = SteamLibraries().Select(p => Path.Combine(p, "steamapps", "workshop", "content", "431960"))
+            .Concat(new[] {"myprojects", "defaultprojects", "backup"}.Select(p => Path.Combine(basePath, "projects", p)));
+        var common = Directory.GetParent(basePath);
+        if (common != null && common.Parent != null)
+            roots = roots.Concat(new[] {Path.Combine(common.Parent.FullName, "workshop", "content", "431960")});
+        foreach (string root in roots.Distinct(Paths).Where(Directory.Exists)) {
+            string[] folders;
+            try { folders = Directory.GetDirectories(root); }
+            catch (IOException) { continue; }
+            catch (UnauthorizedAccessException) { continue; }
+            foreach (string folder in folders) {
+                var project = Path.Combine(folder, "project.json");
+                if (!File.Exists(project)) continue;
+                Wallpaper item;
+                try { item = ReadProject(project); }
+                catch (IOException) { continue; }
+                catch (ArgumentException) { continue; }
+                catch (InvalidOperationException) { continue; }
+                catch (UnauthorizedAccessException) { continue; }
+                yield return item;
+            }
+        }
+    }
+}
+
+class LibraryWindow : Window {
+    readonly Catalog catalog;
+    readonly List<Wallpaper> installed = new List<Wallpaper>();
+    readonly List<Wallpaper> selected;
+    readonly TextBox search = new TextBox { Padding = new Thickness(8,5,8,5), Margin = new Thickness(0,3,0,8) };
+    readonly ListBox available = new ListBox { DisplayMemberPath = "DisplayTitle" };
+    readonly ListBox favorites = new ListBox { DisplayMemberPath = "DisplayTitle" };
+    readonly TextBlock status = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBlock count = new TextBlock();
+    readonly TextBlock previewHint = new TextBlock { Text = "Select a wallpaper to preview", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+    readonly Image preview = new Image { Stretch = Stretch.Uniform };
+    static readonly Brush PanelColor = new SolidColorBrush(Color.FromRgb(39,35,42));
+    static readonly Brush BorderColor = new SolidColorBrush(Color.FromRgb(66,58,67));
+    static readonly Brush Pink = new SolidColorBrush(Color.FromRgb(245,180,207));
+    internal static void ApplyTheme(Window window) {
+        if (!Themed) return;
+        using (var theme = typeof(LibraryWindow).Assembly.GetManifestResourceStream("LibraryTheme.xaml"))
+            window.Resources.MergedDictionaries.Add((ResourceDictionary)System.Windows.Markup.XamlReader.Load(theme));
+    }
+
+    static bool Themed { get { return !SystemParameters.HighContrast; } }
+    internal bool OpenPicker { get; private set; }
+
+    internal LibraryWindow(Catalog catalog) {
+        this.catalog = catalog;
+        selected = catalog.items.ToList();
+        Title = "Sakura Wallpaper Library";
+        Width = 912; Height = 630; MinWidth = 720; MinHeight = 500;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Background = Themed ? new SolidColorBrush(Color.FromRgb(27,24,29)) : SystemColors.WindowBrush;
+        Foreground = Themed ? Brushes.WhiteSmoke : SystemColors.WindowTextBrush;
+        FontFamily = new FontFamily("Segoe UI");
+        FontSize = 13;
+        UseLayoutRounding = true;
+        ApplyTheme(this);
+        if (Themed) {
+            search.Background = PanelColor;
+            search.Foreground = search.CaretBrush = Brushes.White;
+            search.BorderBrush = BorderColor;
+        }
+        var page = new DockPanel { Margin = new Thickness(22,18,22,18) };
+        Content = page;
+        var header = new DockPanel { Margin = new Thickness(0,0,0,15) };
+        DockPanel.SetDock(header, Dock.Top);
+        page.Children.Add(header);
+        var tools = Row(Action("Refresh", Refresh), Action("Find Wallpaper Engine", BrowseEngine));
+        DockPanel.SetDock(tools, Dock.Right);
+        header.Children.Add(tools);
+        header.Children.Add(new TextBlock { Text = "Wallpaper library", FontSize = 28, FontWeight = FontWeights.SemiBold });
+        var footer = new DockPanel { Margin = new Thickness(0,14,0,0) };
+        DockPanel.SetDock(footer, Dock.Bottom);
+        page.Children.Add(footer);
+        var save = Row(Action("Save", () => Save(false)), Action("Save and open picker", () => Save(true), true));
+        DockPanel.SetDock(save, Dock.Right);
+        footer.Children.Add(save);
+        var feedback = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        feedback.Children.Add(count);
+        feedback.Children.Add(status);
+        footer.Children.Add(feedback);
+
+        var columns = new Grid();
+        columns.ColumnDefinitions.Add(new ColumnDefinition());
+        columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
+        columns.ColumnDefinitions.Add(new ColumnDefinition());
+        page.Children.Add(columns);
+        var left = Column("Installed in Wallpaper Engine", available);
+        DockAbove(left, new Label { Content = "_Search", Target = search, Foreground = Foreground, Padding = new Thickness(0) });
+        DockAbove(left, search);
+        var add = Action("Add to picker", AddSelected);
+        add.IsEnabled = false;
+        Bottom(left, Row(add, Action("Add current wallpaper", AddCurrent), Action("Browse for project…", BrowseProject)));
+        columns.Children.Add(Card(left));
+        var right = Column("In your picker", favorites);
+        var artwork = new Grid { Height = 130, ClipToBounds = true, Margin = new Thickness(0,0,0,8) };
+        if (Themed) artwork.Background = Background;
+        artwork.Children.Add(previewHint);
+        artwork.Children.Add(preview);
+        DockAbove(right, artwork);
+        var remove = Action("Remove from picker", RemoveSelected);
+        remove.IsEnabled = false;
+        Bottom(right, Row(remove));
+        var collection = Card(right);
+        Grid.SetColumn(collection,2);
+        columns.Children.Add(collection);
+        search.TextChanged += delegate { ShowAvailable(); };
+        available.SelectionChanged += delegate {
+            add.IsEnabled = available.SelectedItem != null;
+            if (add.IsEnabled) ShowPreview(available.SelectedItem as Wallpaper);
+        };
+        favorites.SelectionChanged += delegate {
+            remove.IsEnabled = favorites.SelectedItem != null;
+            if (remove.IsEnabled) ShowPreview(favorites.SelectedItem as Wallpaper);
+        };
+        available.MouseDoubleClick += delegate { AddSelected(); };
+        PreviewKeyDown += delegate(object sender, System.Windows.Input.KeyEventArgs e) {
+            if (e.Key == System.Windows.Input.Key.Escape) { Close(); e.Handled = true; }
+        };
+        Refresh();
+        ShowFavorites();
+        if (selected.Count > 0) favorites.SelectedIndex = 0;
+        else if (available.Items.Count > 0) available.SelectedIndex = 0;
+    }
+
+    static WrapPanel Row(params UIElement[] controls) {
+        var row = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        foreach (var control in controls) row.Children.Add(control);
+        return row;
+    }
+
+    static Border Card(UIElement content) {
+        return new Border { Child = content, Padding = new Thickness(14), CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1), BorderBrush = Themed ? BorderColor : SystemColors.WindowTextBrush,
+            Background = Themed ? PanelColor : SystemColors.WindowBrush };
+    }
+
+    static Button Action(string text, Action click, bool primary = false) {
+        var button = new Button { Content = text, Margin = new Thickness(0,5,6,0) };
+        if (primary && Themed) {
+            button.Background = button.BorderBrush = Pink;
+            button.Foreground = Brushes.Black;
+        }
+        button.Click += delegate { click(); };
+        return button;
+    }
+
+    DockPanel Column(string title, ListBox list) {
+        var items = new Style(typeof(ListBoxItem), Themed ? (Style)FindResource("LibraryItem") : null);
+        items.Setters.Add(new Setter(System.Windows.Automation.AutomationProperties.NameProperty, new Binding("DisplayTitle")));
+        if (Themed) {
+            list.Background = PanelColor;
+            list.BorderThickness = new Thickness(0);
+            list.Foreground = Foreground;
+        }
+        ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Disabled);
+        list.ItemContainerStyle = items;
+        var panel = new DockPanel();
+        panel.Children.Add(list);
+        DockAbove(panel, new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, FontSize = 17, Margin = new Thickness(0,0,0,10) });
+        System.Windows.Automation.AutomationProperties.SetName(list, title);
+        return panel;
+    }
+
+    static void DockAbove(DockPanel panel, UIElement child) {
+        // Place new controls above the final, fill-sized list.
+        DockPanel.SetDock(child, Dock.Top);
+        panel.Children.Insert(panel.Children.Count - 1, child);
+    }
+
+    static void Bottom(DockPanel panel, UIElement child) {
+        DockPanel.SetDock(child, Dock.Bottom);
+        panel.Children.Insert(panel.Children.Count - 1, child);
+    }
+
+    void BrowseEngine() {
+        var dialog = new OpenFileDialog { Title = "Locate Wallpaper Engine", Filter = "Wallpaper Engine|wallpaper64.exe;wallpaper32.exe" };
+        if (dialog.ShowDialog(this) != true) return;
+        if (!Library.IsEngine(dialog.FileName)) { status.Text = "Select wallpaper64.exe or wallpaper32.exe."; return; }
+        catalog.engine = dialog.FileName;
+        Refresh();
+    }
+
+    void BrowseProject() {
+        var dialog = new OpenFileDialog { Title = "Choose a Wallpaper Engine project", Filter = "Wallpaper Engine project|project.json" };
+        if (dialog.ShowDialog(this) != true) return;
+        try { Add(Library.ReadProject(dialog.FileName)); }
+        catch (Exception error) { status.Text = "Unable to read the project. " + error.Message; }
+    }
+
+    void Refresh() {
+        try {
+            if (!Library.IsEngine(catalog.engine)) catalog.engine = Library.FindEngine();
+            installed.Clear();
+            if (catalog.engine != null) installed.AddRange(Library.Discover(catalog.engine));
+            ShowAvailable();
+            status.Text = catalog.engine == null
+                ? "Wallpaper Engine wasn't found. Open it or choose Find Wallpaper Engine."
+                : installed.Count == 0 ? "Download a wallpaper in Wallpaper Engine, then choose Refresh." : "";
+        } catch (Exception error) { status.Text = "Unable to read the library. " + error.Message; }
+    }
+
+    void ShowAvailable() {
+        available.ItemsSource = installed.Where(w => !selected.Any(s => SameProject(s, w)))
+            .Where(w => w.DisplayTitle.IndexOf(search.Text.Trim(), StringComparison.OrdinalIgnoreCase) >= 0)
+            .OrderBy(w => w.DisplayTitle, StringComparer.CurrentCultureIgnoreCase).ToList();
+    }
+
+    void ShowFavorites() {
+        favorites.ItemsSource = selected.ToArray();
+        count.Text = selected.Count == 1 ? "1 wallpaper in your picker" : selected.Count + " wallpapers in your picker";
+    }
+    void ShowPreview(Wallpaper item) {
+        preview.Source = item == null ? null : Program.Preview(item, 720);
+        previewHint.Text = item == null ? "Select a wallpaper to preview" : "No preview supplied";
+        previewHint.Visibility = preview.Source == null ? Visibility.Visible : Visibility.Hidden;
+    }
+
+    internal static bool SameProject(Wallpaper first, Wallpaper second) {
+        return string.Equals(Path.GetFullPath(first.project), Path.GetFullPath(second.project), StringComparison.OrdinalIgnoreCase);
+    }
+
+    void AddSelected() {
+        var item = available.SelectedItem as Wallpaper;
+        if (item != null) Add(item);
+    }
+
+    void AddCurrent() {
+        try {
+            var projects = Program.Current(catalog.engine).Values.Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(folder => Path.Combine(folder, "project.json")).Where(File.Exists)
+                .Select(Library.ReadProject).ToList();
+            if (projects.Count == 0) {
+                status.Text = "Apply a wallpaper in Wallpaper Engine first, then try again.";
+                return;
+            }
+            foreach (var project in projects) Add(project);
+        } catch (Exception error) { status.Text = "Unable to read the current wallpaper. " + error.Message; }
+    }
+
+    void Add(Wallpaper item) {
+        if (selected.Any(w => SameProject(w, item))) return;
+        selected.Add(item);
+        ShowAvailable();
+        ShowFavorites();
+        favorites.SelectedItem = item;
+        status.Text = "";
+    }
+
+    void RemoveSelected() {
+        if (!selected.Remove(favorites.SelectedItem as Wallpaper)) return;
+        ShowAvailable();
+        ShowFavorites();
+        if (selected.Count > 0) favorites.SelectedIndex = 0; else ShowPreview(null);
+    }
+
+    void Save(bool open) {
+        if (open && (selected.Count == 0 || !Library.IsEngine(catalog.engine))) {
+            status.Text = "Choose Wallpaper Engine and add a wallpaper to open the picker.";
+            return;
+        }
+        catalog.items = selected.ToArray();
+        try { Library.Save(catalog); }
+        catch (IOException error) { status.Text = error.Message; return; }
+        catch (UnauthorizedAccessException error) { status.Text = error.Message; return; }
+        OpenPicker = open;
+        Close();
+    }
+}

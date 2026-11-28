@@ -1,0 +1,23 @@
+<img src="assets/icon.svg" width="64" height="64" alt="">
+
+# Sakura Wallpaper Picker
+
+Build a quick-access wallpaper collection from projects you already use in Wallpaper Engine. Sakura runs on Windows and hands each selection back to Wallpaper Engine to play on your desktop.
+
+## Get started
+
+1. Install and open **Wallpaper Engine** on a Windows 10 or 11 x64 PC. Subscribe to the wallpapers you want in Steam Workshop and let Steam finish downloading them.
+2. Download this repository as a ZIP, extract it, and double-click **Install.cmd**. Setup installs in your Windows user account. It uses the .NET Framework compiler and DirectX shader compiler included with Windows.
+3. In **Sakura Wallpaper Library**, search your installed projects and choose **Add to picker**. You can also apply a wallpaper in Wallpaper Engine first and choose **Add current wallpaper** in Sakura. For a project outside the detected folders, select its `project.json` with **Browse for project**.
+4. Choose **Save and open picker**. Use the arrow keys or scroll to browse, **Enter** to apply, and **Esc** to close. **Manage library** or **F2** takes you back to add or remove entries. You can also open either app from the Start menu.
+
+To register **Ctrl+Alt+W** through a Start menu shortcut, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -Hotkey` from the extracted folder. If a Steam library is missing, verify the download in Wallpaper Engine, then click **Refresh**. Use **Find Wallpaper Engine** to select `wallpaper64.exe` or `wallpaper32.exe` if detection fails.
+
+## Previews and desktop behavior
+
+- The picker uses each project's supplied thumbnail and plays supported video wallpapers silently on hover. Scene and web projects use a still preview in the picker, then run in Wallpaper Engine when applied. Existing prepared preview clips and custom transition maps remain supported.
+- The picker applies the same wallpaper to every monitor. Use Wallpaper Engine's separate-wallpaper-per-monitor layout. Wallpaper Engine stays in charge of playback.
+- Removing an entry only removes it from the picker. Your Steam subscription and project files stay in Wallpaper Engine. Sakura stores its catalog in `%LOCALAPPDATA%\SakuraWallpaperPicker`.
+- Existing compatible Sakura top bar and dock installations can use the wallpaper colors. The picker works on its own with the standard Windows desktop.
+
+Workshop art and generated previews stay on your PC. You supply wallpapers through your own Wallpaper Engine installation. [Wallpaper Engine documentation](https://help.wallpaperengine.io/en/functionality/cli.html)
