@@ -9,6 +9,42 @@ using System.Windows.Input;
 using System.Windows.Markup;
 
 partial class LibraryWindow {
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+    [StructLayout(LayoutKind.Sequential)] struct Margins { public int Left, Right, Top, Bottom; }
+    [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr window, ref Margins margins);
+
+    static readonly string[] AccentNames = {"Mint","Sky","Lavender","Rose","Amber","Peach"};
+    static readonly string[] AccentColors = {"#A7DCCE","#9ECDF6","#CFBAF4","#F4B2CD","#EACB80","#F7BB96"};
+    static readonly string[] DarkSelections = {"#334C48","#304859","#49405A","#573D4B","#4E4733","#564336"};
+    static readonly string[] LightSelections = {"#C8E3D8","#D0E5F6","#E4D9F4","#F3D9E2","#F2E4BE","#F9DFCC"};
+
+    void UpdateAppearance() {
+        if (!Themed) return;
+        bool light = catalog.theme == "Paper";
+        bool glass = catalog.theme == "Translucent";
+        var palette = light ? new[] {"#222827","#E5E9E6","#ADB7B0","#C8E3D8","#8CCCB6","#D9E4DF","#FAFBF9"}
+                            : new[] {"#F0F1F1","#303335","#535859","#334C48","#A7DCCE","#343B3B",glass ? "#D0232729" : "#242729"};
+        int accentIndex = Math.Max(0, Array.IndexOf(AccentNames,catalog.libraryAccent));
+        palette[4] = AccentColors[accentIndex];
+        palette[3] = (light ? LightSelections : DarkSelections)[accentIndex];
+        var keys = new[] {"Text","Control","Line","Selected","Accent","Hover","Panel"};
+        var converter = new System.Windows.Media.BrushConverter();
+        for (int i=0;i<keys.Length;i++) Resources[keys[i]] = converter.ConvertFromString(palette[i]);
+        SetResourceReference(ForegroundProperty,"Text");
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero) {
+            int dark = light ? 0 : 1, backdrop = glass ? 3 : 1;
+            DwmSetWindowAttribute(hwnd,20,ref dark,4);
+            glass = DwmSetWindowAttribute(hwnd,38,ref backdrop,4) == 0 && glass;
+            var margins = new Margins { Left = glass ? -1 : 0 };
+            glass = DwmExtendFrameIntoClientArea(hwnd,ref margins) == 0 && glass;
+            var source = System.Windows.Interop.HwndSource.FromHwnd(hwnd);
+            if (source != null) source.CompositionTarget.BackgroundColor = glass ? System.Windows.Media.Colors.Transparent :
+                (light ? System.Windows.Media.Colors.White : System.Windows.Media.Colors.Black);
+        }
+        Background = glass && hwnd != IntPtr.Zero ? System.Windows.Media.Brushes.Transparent :
+            (System.Windows.Media.Brush)converter.ConvertFromString(light ? "#EDEFEA" : "#191C1D");
+    }
     string originalShortcut, pendingShortcut;
     bool recording;
     Button recordKey;
@@ -81,6 +117,22 @@ partial class LibraryWindow {
         using (var stream = typeof(LibraryWindow).Assembly.GetManifestResourceStream("Settings.xaml"))
             panel = (FrameworkElement)XamlReader.Load(stream);
         var style = (ComboBox)panel.FindName("StyleChoice");
+        var theme = (ComboBox)panel.FindName("ThemeChoice");
+        theme.ItemsSource = new[] {"Graphite","Paper","Translucent"};
+        theme.SelectedItem = catalog.theme;
+        if (theme.SelectedIndex < 0) theme.SelectedIndex = 0;
+        theme.SelectionChanged += delegate { catalog.theme = (string)theme.SelectedItem; UpdateAppearance(); };
+        theme.IsEnabled = Themed;
+        var accents = (ComboBox)panel.FindName("AccentChoice");
+        accents.ItemsSource = AccentNames;
+        accents.SelectedIndex = Math.Max(0,Array.IndexOf(AccentNames,catalog.libraryAccent));
+        accents.IsEnabled = Themed;
+        accents.SelectionChanged += delegate { catalog.libraryAccent = (string)accents.SelectedItem; UpdateAppearance(); };
+        var layouts = (ComboBox)panel.FindName("LayoutChoice");
+        layouts.ItemsSource = new[] {"Studio","Panorama","Compact"};
+        layouts.SelectedItem = catalog.layout;
+        if (layouts.SelectedIndex < 0) layouts.SelectedIndex = 0;
+        layouts.SelectionChanged += delegate { catalog.layout = (string)layouts.SelectedItem; ArrangeLibrary(); };
         var speed = (ComboBox)panel.FindName("SpeedChoice");
         var hover = (CheckBox)panel.FindName("HoverChoice");
         var scope = (ComboBox)panel.FindName("ScopeChoice");

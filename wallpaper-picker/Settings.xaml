@@ -1,5 +1,22 @@
 <ScrollViewer xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
   <StackPanel TextElement.Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}" MaxWidth="700" Margin="12,14" HorizontalAlignment="Stretch">
+    <TextBlock FontSize="19" FontWeight="SemiBold" Text="Appearance" Margin="0,0,0,8"/>
+    <Grid Margin="0,0,0,12">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="215"/></Grid.ColumnDefinitions>
+      <Label Target="{Binding ElementName=ThemeChoice}" Content="Library _theme" Padding="0" VerticalAlignment="Center" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"/>
+      <ComboBox Name="ThemeChoice" Grid.Column="1" MinHeight="30" AutomationProperties.Name="Library theme"/>
+    </Grid>
+    <Grid Margin="0,0,0,10">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="215"/></Grid.ColumnDefinitions>
+      <Label Target="{Binding ElementName=AccentChoice}" Content="_Accent color" Padding="0" VerticalAlignment="Center" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"/>
+      <ComboBox Name="AccentChoice" Grid.Column="1" MinHeight="30" AutomationProperties.Name="Accent color"/>
+    </Grid>
+    <Grid Margin="0,0,0,10">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="215"/></Grid.ColumnDefinitions>
+      <Label Target="{Binding ElementName=LayoutChoice}" Content="Library _layout" Padding="0" VerticalAlignment="Center" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"/>
+      <ComboBox Name="LayoutChoice" Grid.Column="1" MinHeight="30" AutomationProperties.Name="Library layout"/>
+    </Grid>
+    <Separator Margin="0,0,0,14"/>
     <TextBlock FontSize="19" FontWeight="SemiBold" Text="Wallpaper transitions" Margin="0,0,0,10"/>
     <Grid Margin="0,0,0,10">
       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="215"/></Grid.ColumnDefinitions>

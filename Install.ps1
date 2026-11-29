@@ -1,8 +1,12 @@
 param([switch]$Hotkey, [switch]$NoLaunch)
 $ErrorActionPreference = 'Stop'
-$destination = Join-Path $env:LOCALAPPDATA 'SakuraWallpaperPicker'
-if (Get-Process SakuraWallpaperPicker -ErrorAction SilentlyContinue) {
-    throw 'Close Sakura Wallpaper Picker before installing.'
+$destination = Join-Path $env:LOCALAPPDATA 'WallpaperEnginePicker'
+$legacy = Join-Path $env:LOCALAPPDATA 'SakuraWallpaperPicker'
+if (!(Test-Path "$destination/WallpaperEnginePicker.exe") -and (Test-Path "$legacy/SakuraWallpaperPicker.exe")) {
+    $destination = $legacy
+}
+if (Get-Process WallpaperEnginePicker,SakuraWallpaperPicker -ErrorAction SilentlyContinue) {
+    throw 'Close Wallpaper Engine Picker before installing.'
 }
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
 $bundle = Join-Path $PSScriptRoot 'runtime.zip'
@@ -27,10 +31,18 @@ if (Test-Path -LiteralPath $bundle) {
     & "$PSScriptRoot/wallpaper-picker/setup-import.ps1" -Destination $destination
 }
 & "$PSScriptRoot/wallpaper-picker/build.ps1" -dest $destination
-$exe = Join-Path $destination 'SakuraWallpaperPicker.exe'
+$exe = Join-Path $destination 'WallpaperEnginePicker.exe'
+if (!(Test-Path -LiteralPath $exe)) { $exe = Join-Path $destination 'SakuraWallpaperPicker.exe' }
 $programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
 $shell = New-Object -ComObject WScript.Shell
-$picker = $shell.CreateShortcut((Join-Path $programs 'Sakura Wallpaper Picker.lnk'))
+foreach ($pair in @(@('Sakura Wallpaper Picker','Wallpaper Engine Picker'), @('Sakura Wallpaper Library','Wallpaper Engine Picker Library'))) {
+    $old = Join-Path $programs ($pair[0] + '.lnk')
+    $new = Join-Path $programs ($pair[1] + '.lnk')
+    if ((Test-Path -LiteralPath $old) -and !(Test-Path -LiteralPath $new) -and $shell.CreateShortcut($old).TargetPath -eq $exe) {
+        Rename-Item -LiteralPath $old -NewName ($pair[1] + '.lnk')
+    }
+}
+$picker = $shell.CreateShortcut((Join-Path $programs 'Wallpaper Engine Picker.lnk'))
 $picker.TargetPath = $exe
 $picker.WorkingDirectory = $destination
 $oldHotkey = $picker.Hotkey
@@ -45,10 +57,10 @@ if ($Hotkey -or $oldHotkey) {
         Write-Warning 'That shortcut is in use. You can select another in Settings.'
     }
 }
-$library = $shell.CreateShortcut((Join-Path $programs 'Sakura Wallpaper Library.lnk'))
+$library = $shell.CreateShortcut((Join-Path $programs 'Wallpaper Engine Picker Library.lnk'))
 $library.TargetPath = $exe
 $library.Arguments = '--library'
 $library.WorkingDirectory = $destination
 $library.Save()
-Write-Host 'Installed Sakura Wallpaper Picker and Sakura Wallpaper Library in the Start menu.'
+Write-Host 'Installed Wallpaper Engine Picker and Wallpaper Engine Picker Library in the Start menu.'
 if (!$NoLaunch) { Start-Process -FilePath $exe -ArgumentList '--library' }

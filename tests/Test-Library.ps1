@@ -1,9 +1,9 @@
-param([string]$Picker = "$env:LOCALAPPDATA/SakuraWallpaperPicker/SakuraWallpaperPicker.exe")
+param([string]$Picker = $(if (Test-Path "$env:LOCALAPPDATA/WallpaperEnginePicker/WallpaperEnginePicker.exe") { "$env:LOCALAPPDATA/WallpaperEnginePicker/WallpaperEnginePicker.exe" } else { "$env:LOCALAPPDATA/SakuraWallpaperPicker/SakuraWallpaperPicker.exe" }))
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework
 $assembly = [Reflection.Assembly]::LoadFrom((Resolve-Path $Picker))
 $read = $assembly.GetType('Library').GetMethod('ReadProject', [Reflection.BindingFlags]'NonPublic,Static')
-$folder = Join-Path ([IO.Path]::GetTempPath()) ('sakura-project-' + [guid]::NewGuid())
+$folder = Join-Path ([IO.Path]::GetTempPath()) ('picker-project-' + [guid]::NewGuid())
 $project = Join-Path $folder 'project.json'
 New-Item -ItemType Directory -Path $folder | Out-Null
 try {

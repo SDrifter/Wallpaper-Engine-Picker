@@ -21,7 +21,7 @@ SIZE = (1920, 1080)
 
 
 def render(engine, project, clip=None):
-    title = "Sakura import " + uuid.uuid4().hex
+    title = "Wallpaper Engine Picker preview " + uuid.uuid4().hex
     user32 = ctypes.windll.user32
     user32.SetProcessDPIAware()
 
@@ -405,7 +405,44 @@ def smooth_mask(mask, size):
     return np.uint8(cv2.resize(coverage, size, interpolation=cv2.INTER_CUBIC) >= .5)
 
 
+def silhouette_mask(rgb):
+    """Find a bounded dark or light silhouette against a textured background."""
+    height, width = rgb.shape[:2]
+    light = cv2.GaussianBlur(cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)[:, :, 0], (3, 3), 0)
+    span = np.ones((1, max(3, width // 7 | 1)), np.uint8)
+    candidates = []
+    for polarity in (cv2.MORPH_BLACKHAT, cv2.MORPH_TOPHAT):
+        contrast = cv2.morphologyEx(light, polarity, span)
+        seeds = np.uint8(contrast > max(28, np.percentile(contrast, 87)))
+        seeds = cv2.morphologyEx(seeds, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        contours, _ = cv2.findContours(seeds, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            x, y, w, h = cv2.boundingRect(contour)
+            if not (.19 * height < h < .8 * height and .035 * width < w < .42 * width):
+                continue
+            if min(x, y, width-x-w, height-y-h) < 5:
+                continue
+            area = cv2.contourArea(contour)
+            if area < .20 * w * h:
+                continue
+            mask = np.zeros_like(seeds)
+            cv2.drawContours(mask, [contour], 0, 1, -1)
+            # A silhouette has a consistent interior tone; bright gaps in foliage often do not.
+            low, tone, high = np.percentile(light[mask != 0], (25, 50, 75))
+            if high - low > 32 or (tone > 65 if polarity == cv2.MORPH_BLACKHAT else tone < 190):
+                continue
+            score = np.sqrt(area / seeds.size) * np.percentile(contrast[mask != 0], 75)
+            candidates.append((score, mask))
+    candidates.sort(key=lambda candidate: -candidate[0])
+    if not candidates or candidates[0][0] < 8:
+        return None
+    if len(candidates) > 1 and candidates[1][0] > .60 * candidates[0][0]:
+        return None
+    return candidates[0][1]
+
+
 def cutout(image, package=None):
+    cv2.setRNGSeed(793)
     try:
         mask = layer_mask(image, package)
     except (OSError, ValueError, KeyError, TypeError, struct.error, Image.DecompressionBombError, cv2.error):
@@ -427,6 +464,12 @@ def cutout(image, package=None):
         color = contrast_mask(crop)
         if mask is None:
             mask = color
+        elif color is not None and np.count_nonzero(mask & color) > .8 * color.sum() and color.sum() < .85 * mask.sum():
+            # Prefer the nested contour if it ends where the larger one becomes a reflection.
+            floor = reflection_bottom(crop, cv2.boundingRect(mask))
+            _, y, _, h = cv2.boundingRect(color)
+            if floor is not None and abs(y + h - floor) < .12 * h:
+                mask = color
         elif color is not None and np.count_nonzero(mask & color) < .15 * min(mask.sum(), color.sum()):
             # Prefer an isolated, central color subject over unrelated peripheral texture.
             cy, cx = np.array(crop.shape[:2]) / 2
@@ -436,7 +479,9 @@ def cutout(image, package=None):
             if eccentricity(color) + .30 < eccentricity(mask):
                 mask = color
     if mask is None:
-        return None
+        mask = silhouette_mask(crop)
+        if mask is None:
+            return None
     full = np.zeros(rgb.shape[:2], np.uint8)
     full[:, left:right] = mask
     return smooth_mask(full, image.size)
@@ -508,6 +553,27 @@ def reveal_map(image,mask):
     return Image.fromarray(np.dstack((np.uint8(np.clip(reveal,0,1)*255),phase,edge)))
 
 
+def same_subject(previous, outline, frame, mask):
+    overlap = np.count_nonzero(outline & mask)
+    if overlap > .52 * np.count_nonzero(outline | mask):
+        return True
+    # A panning wallpaper can move an intact subject out of its previous footprint.
+    x, y, w, h = cv2.boundingRect(outline)
+    u, v, a, b = cv2.boundingRect(mask)
+    if (not .8 < a/w < 1.25 or not .8 < b/h < 1.25 or
+            abs(x-u) > frame.width * .25 or abs(y-v) > frame.height * .25):
+        return False
+    size = (64, 64)
+    left = cv2.resize(outline[y:y+h, x:x+w], size, interpolation=cv2.INTER_NEAREST)
+    right = cv2.resize(mask[v:v+b, u:u+a], size, interpolation=cv2.INTER_NEAREST)
+    common = (left & right) != 0
+    if common.sum() <= .80 * np.count_nonzero(left | right):
+        return False
+    first = np.asarray(previous.crop((x,y,x+w,y+h)).resize(size), dtype=np.int16)
+    second = np.asarray(frame.crop((u,v,u+a,v+b)).resize(size), dtype=np.int16)
+    return np.abs(first[common] - second[common]).mean() < 16
+
+
 def scan_clip(image, package, clip):
     first = cutout(image, package)
     if clip is None:
@@ -530,8 +596,7 @@ def scan_clip(image, package, clip):
             if mask is None:
                 continue
             for previous, outline in candidates:
-                overlap = np.count_nonzero(outline & mask)
-                if overlap > .52 * np.count_nonzero(outline | mask):
+                if same_subject(previous, outline, frame, mask):
                     return previous, outline
             candidates.append((frame, mask))
         return image, None if sampled else first
@@ -556,12 +621,12 @@ def prepare(engine, project):
     cache = ROOT / "imports-v4" / key
     cache.mkdir(parents=True, exist_ok=True)
     kind = str(meta.get("type", "")).lower()
-    poster, atlas = cache / "outline-frame.jpg", cache / "outline-v1.png"
+    poster, atlas = cache / "outline-frame-v3.jpg", cache / "outline-v3.png"
     clip = cache / "hover.mp4" if kind in {"scene", "web"} else None
     if not (poster.exists() and atlas.exists() and (clip is None or clip.exists())):
         with tempfile.TemporaryDirectory(dir=cache) as temp:
             pending = Path(temp)
-            prior = next((cache / name for name in ("scan-frame.jpg", "frame.jpg")
+            prior = next((cache / name for name in ("outline-frame.jpg", "scan-frame.jpg", "frame.jpg")
                           if (cache / name).exists()), None)
             if prior and (clip is None or clip.exists()):
                 with Image.open(prior) as source:

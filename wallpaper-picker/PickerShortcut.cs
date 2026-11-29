@@ -30,7 +30,8 @@ class PickerShortcut : NativeWindow {
             m.Result=ok ? new IntPtr(1) : IntPtr.Zero;
             if(ok && next==0)Application.ExitThread();
         } else if(m.Msg==0x0312) {
-            Process.Start(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"SakuraWallpaperPicker.exe"));
+            var picker = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"WallpaperEnginePicker.exe");
+            Process.Start(File.Exists(picker) ? picker : Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"SakuraWallpaperPicker.exe"));
         } else base.WndProc(ref m);
     }
     [STAThread] static int Main(string[] args) {

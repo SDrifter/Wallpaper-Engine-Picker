@@ -1,4 +1,4 @@
-param([string]$dest = (Join-Path $env:LOCALAPPDATA 'SakuraWallpaperPicker'))
+param([string]$dest = (Join-Path $env:LOCALAPPDATA 'WallpaperEnginePicker'))
 $ErrorActionPreference='Stop'
 New-Item -ItemType Directory -Path $dest -Force | Out-Null
 Add-Type @"
@@ -26,7 +26,8 @@ if($result -ne 0){throw [Text.Encoding]::UTF8.GetString([ShaderCompiler]::Bytes(
 [IO.File]::WriteAllBytes("$dest/reveal.ps",[ShaderCompiler]::Bytes($code))
 $fx="$env:windir\Microsoft.NET\Framework64\v4.0.30319"
 $refs=@('WindowsBase','PresentationCore','PresentationFramework') | ForEach-Object { "/r:$fx\WPF\$_.dll" }
-& "$fx/csc.exe" /nologo /optimize+ /codepage:65001 /target:winexe /platform:x64 /r:Microsoft.CSharp.dll "/resource:$PSScriptRoot\Settings.xaml,Settings.xaml" "/resource:$PSScriptRoot\LibraryTheme.xaml,LibraryTheme.xaml" "/out:$dest\SakuraWallpaperPicker.exe" $refs /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Xaml.dll "$PSScriptRoot\Settings.cs" "$PSScriptRoot\Picker.cs" "$PSScriptRoot\Library.cs"
+$pickerName = if (Test-Path -LiteralPath "$dest/SakuraWallpaperPicker.exe") { 'SakuraWallpaperPicker.exe' } else { 'WallpaperEnginePicker.exe' }
+& "$fx/csc.exe" /nologo /optimize+ /codepage:65001 /target:winexe /platform:x64 /r:Microsoft.CSharp.dll "/resource:$PSScriptRoot\Settings.xaml,Settings.xaml" "/resource:$PSScriptRoot\LibraryTheme.xaml,LibraryTheme.xaml" "/out:$dest\$pickerName" $refs /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Xaml.dll "$PSScriptRoot\Settings.cs" "$PSScriptRoot\Picker.cs" "$PSScriptRoot\Library.cs"
 if($LASTEXITCODE){throw 'Picker build failed'}
 Copy-Item -LiteralPath "$PSScriptRoot/import_art.py" -Destination $dest -Force
 

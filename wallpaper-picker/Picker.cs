@@ -26,7 +26,7 @@ public class Wallpaper {
     [ScriptIgnore]
     public BitmapSource Frame;
 }
-public class Catalog { public string engine, effect="Outline", speed="Standard"; public bool hover=true; public Wallpaper[] items; }
+public class Catalog { public string engine, effect="Outline", speed="Standard", theme="Graphite", libraryAccent="Mint", layout="Studio"; public bool hover=true; public Wallpaper[] items; }
 
 public class Reveal : ShaderEffect {
     public static readonly DependencyProperty InputProperty = RegisterPixelShaderSamplerProperty("Input", typeof(Reveal), 0);
@@ -177,7 +177,7 @@ class Surface : Window {
     public readonly Screen Display;
     public readonly int Monitor;
     public Surface(Screen screen,int monitor, Wallpaper previous,bool menu) {
-        Display=screen; Monitor=monitor; Title="Sakura Wallpaper Picker";
+        Display=screen; Monitor=monitor; Title="Wallpaper Engine Picker";
         WindowStyle=WindowStyle.None; ResizeMode=ResizeMode.NoResize; ShowInTaskbar=false;
         AllowsTransparency=true; Background=Brushes.Transparent; Topmost=true; ShowActivated=menu;
         if(previous!=null) content.Background=new ImageBrush(previous.Frame){Stretch=Stretch.UniformToFill};
@@ -437,6 +437,6 @@ class Program {
     }
     static void Report(Exception error) {
         File.WriteAllText(Path.Combine(Root,"last-error.txt"),DateTime.Now+" "+error);
-        MessageBox.Show(error.Message,"Sakura Wallpaper Picker",MessageBoxButton.OK,MessageBoxImage.Warning);
+        MessageBox.Show(error.Message,"Wallpaper Engine Picker",MessageBoxButton.OK,MessageBoxImage.Warning);
     }
 }

@@ -94,3 +94,22 @@ with tempfile.TemporaryDirectory() as folder:
     sample, tracked = worker["scan_clip"](blank, None, movie)
     assert tracked is not None and tracked[110, 417] and sample.size == photo.size
 print("Repeated subject recovered after a blank opening frame.")
+
+# A backlit figure merges into dark ground at its feet.
+background = np.full((360, 640, 3), 180, np.uint8)
+background[235:] = 12
+figure = np.zeros(background.shape[:2], np.uint8)
+cv2.circle(figure, (218, 137), 14, 1, -1)
+cv2.ellipse(figure, (218, 195), (26, 48), 0, 0, 360, 1, -1)
+cv2.line(figure, (177, 96), (209, 181), 1, 5)
+background[figure != 0] = 12
+for scene in (background, 255 - background):
+    found = worker["silhouette_mask"](scene)
+    assert found is not None and found[137, 218] and found[108, 182] and not found[275, 218]
+
+still = Image.fromarray(background)
+shifted = np.roll(figure, 90, axis=1)
+moved = Image.fromarray(np.roll(background, 90, axis=1))
+assert worker["same_subject"](still, figure, moved, shifted)
+assert not worker["same_subject"](still, figure, Image.new("RGB", still.size, "white"), shifted)
+print("Attached silhouettes and moving subjects passed.")

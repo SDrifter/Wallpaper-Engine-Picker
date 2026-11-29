@@ -36,7 +36,7 @@ static class Library {
         var oldMap = item.atlas != null && item.atlas.StartsWith(Path.Combine(Program.Root, "imports-v3") + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase);
         bool singleFrameMap = item.atlas != null && item.atlas.StartsWith(Path.Combine(Program.Root, "imports-v4") + Path.DirectorySeparatorChar,
-            StringComparison.OrdinalIgnoreCase) && !Paths.Equals(Path.GetFileName(item.atlas),"outline-v1.png");
+            StringComparison.OrdinalIgnoreCase) && !Paths.Equals(Path.GetFileName(item.atlas),"outline-v3.png");
         return File.Exists(item.project) && (singleFrameMap || oldMap || (item.motion != null && !File.Exists(item.motion)) || !File.Exists(item.atlas) || !File.Exists(item.photo) || !File.Exists(item.poster));
     }
 
@@ -175,16 +175,16 @@ partial class LibraryWindow : Window {
     readonly Catalog catalog;
     readonly List<Wallpaper> installed = new List<Wallpaper>();
     readonly List<Wallpaper> selected;
-    readonly TextBox search = new TextBox { Padding = new Thickness(8,5,8,5), Margin = new Thickness(0,3,0,8) };
+    readonly TextBox search = new TextBox { Padding = new Thickness(13,7,13,7), Margin = new Thickness(0,3,0,8) };
     readonly ListBox available = new ListBox { DisplayMemberPath = "DisplayTitle" };
     readonly ListBox favorites = new ListBox { DisplayMemberPath = "DisplayTitle" };
     readonly TextBlock status = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock count = new TextBlock();
     readonly TextBlock previewHint = new TextBlock { Text = "Select a wallpaper to preview", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-    readonly Image preview = new Image { Stretch = Stretch.Uniform };
-    static readonly Brush PanelColor = new SolidColorBrush(Color.FromRgb(39,35,42));
-    static readonly Brush BorderColor = new SolidColorBrush(Color.FromRgb(66,58,67));
-    static readonly Brush Pink = new SolidColorBrush(Color.FromRgb(245,180,207));
+    readonly Grid columns = new Grid();
+    readonly Grid artwork = new Grid { Margin = new Thickness(0,0,0,12) };
+    DockPanel collectionPanel;
+    readonly Image preview = new Image { Stretch = Stretch.UniformToFill };
     internal static void ApplyTheme(Window window) {
         if (!Themed) return;
         using (var theme = typeof(LibraryWindow).Assembly.GetManifestResourceStream("LibraryTheme.xaml"))
@@ -198,8 +198,8 @@ partial class LibraryWindow : Window {
         this.catalog = catalog;
         Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { e.Cancel = preparing; };
         selected = catalog.items.ToList();
-        Title = "Sakura Wallpaper Library";
-        Width = 912; Height = 630; MinWidth = 720; MinHeight = 500;
+        Title = "Wallpaper Engine Picker | Library";
+        Width = 1024; Height = Math.Min(724, SystemParameters.WorkArea.Height); MinWidth = 720; MinHeight = 500;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Background = Themed ? new SolidColorBrush(Color.FromRgb(27,24,29)) : SystemColors.WindowBrush;
         Foreground = Themed ? Brushes.WhiteSmoke : SystemColors.WindowTextBrush;
@@ -207,17 +207,26 @@ partial class LibraryWindow : Window {
         FontSize = 13;
         UseLayoutRounding = true;
         ApplyTheme(this);
+        UpdateAppearance();
+        SourceInitialized += delegate { UpdateAppearance(); };
         if (Themed) {
-            search.Background = PanelColor;
-            search.Foreground = search.CaretBrush = Brushes.White;
-            search.BorderBrush = BorderColor;
+            search.SetResourceReference(BackgroundProperty, "Control");
+            search.SetResourceReference(ForegroundProperty, "Text");
+            search.SetResourceReference(TextBox.CaretBrushProperty, "Text");
+            search.SetResourceReference(BorderBrushProperty, "Line");
         }
-        var page = new DockPanel { Margin = new Thickness(22,18,22,18) };
+        var page = new DockPanel { Margin = new Thickness(26,18,26,18) };
         Content = page;
         var header = new DockPanel { Margin = new Thickness(0,0,0,15) };
         DockPanel.SetDock(header, Dock.Top);
         page.Children.Add(header);
-        var tools = Row(Action("Refresh", Refresh), Action("Find Wallpaper Engine", BrowseEngine));
+        var tools = new Button { Content = "Sources...", VerticalAlignment = VerticalAlignment.Center };
+        var sources = new ContextMenu { PlacementTarget = tools, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        AddSource(sources,"Refresh installed wallpapers",Refresh);
+        AddSource(sources,"Add current wallpaper",AddCurrent);
+        AddSource(sources,"Browse for project...",BrowseProject);
+        AddSource(sources,"Find Wallpaper Engine",BrowseEngine);
+        tools.Click += delegate { sources.IsOpen = true; };
         DockPanel.SetDock(tools, Dock.Right);
         header.Children.Add(tools);
         header.Children.Add(new TextBlock { Text = "Wallpaper library", FontSize = 28, FontWeight = FontWeights.SemiBold });
@@ -232,11 +241,12 @@ partial class LibraryWindow : Window {
         feedback.Children.Add(status);
         footer.Children.Add(feedback);
 
-        var columns = new Grid();
+        columns.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+        columns.RowDefinitions.Add(new RowDefinition());
         columns.ColumnDefinitions.Add(new ColumnDefinition());
         columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
         columns.ColumnDefinitions.Add(new ColumnDefinition());
-        var tabs = new TabControl {Foreground=Foreground, Background=Background, BorderThickness=new Thickness(0), Padding=new Thickness(0,8,0,0)};
+        var tabs = new TabControl {Background=Brushes.Transparent, BorderThickness=new Thickness(0), Padding=new Thickness(0,8,0,0)};
         tabs.Items.Add(new TabItem {Header="Library", Content=columns, Padding=new Thickness(16,6,16,6)});
         var preferences = new TabItem {Header="Settings", Content=Card(SettingsPanel()), Padding=new Thickness(16,6,16,6)};
         tabs.Items.Add(preferences);
@@ -244,25 +254,36 @@ partial class LibraryWindow : Window {
             tools.Visibility = count.Visibility = preferences.IsSelected ? Visibility.Collapsed : Visibility.Visible;
         };
         page.Children.Add(tabs);
-        var left = Column("Installed in Wallpaper Engine", available);
-        DockAbove(left, new Label { Content = "_Search", Target = search, Foreground = Foreground, Padding = new Thickness(0) });
+        var left = Column("Installed wallpapers", available);
+        var searchLabel = new Label { Content = "_Search", Target = search, Padding = new Thickness(0) };
+        searchLabel.SetBinding(ForegroundProperty,new Binding("Foreground") { Source=this });
+        DockAbove(left,searchLabel);
         DockAbove(left, search);
         var add = Action("Add to picker", AddSelected);
         add.IsEnabled = false;
-        Bottom(left, Row(add, Action("Add current wallpaper", AddCurrent), Action("Browse for project…", BrowseProject)));
-        columns.Children.Add(Card(left));
+        Bottom(left, Row(add));
+        var installedPanel = Card(left);
+        Grid.SetRow(installedPanel,1);
+        columns.Children.Add(installedPanel);
         var right = Column("In your picker", favorites);
-        var artwork = new Grid { Height = 130, ClipToBounds = true, Margin = new Thickness(0,0,0,8) };
-        if (Themed) artwork.Background = Background;
+        collectionPanel = right;
+        artwork.SizeChanged += delegate {
+            artwork.Clip = new RectangleGeometry(new Rect(artwork.RenderSize),14,14);
+        };
+        if (Themed) artwork.Background = Brushes.Black;
+        if (Themed) previewHint.Foreground = Brushes.White;
         artwork.Children.Add(previewHint);
         artwork.Children.Add(preview);
-        DockAbove(right, artwork);
+
         var remove = Action("Remove from picker", RemoveSelected);
         remove.IsEnabled = false;
         Bottom(right, Row(remove));
         var collection = Card(right);
         Grid.SetColumn(collection,2);
+        Grid.SetRow(collection,1);
         columns.Children.Add(collection);
+        ArrangeLibrary();
+        SizeChanged += delegate { SizePreview(); };
         search.TextChanged += delegate { ShowAvailable(); };
         available.SelectionChanged += delegate {
             add.IsEnabled = available.SelectedItem != null;
@@ -282,6 +303,24 @@ partial class LibraryWindow : Window {
         else if (available.Items.Count > 0) available.SelectedIndex = 0;
     }
 
+    void SizePreview() {
+        artwork.Height = Math.Max(84,Math.Min(catalog.layout == "Panorama" ? 216 : 190,ActualHeight * .36 - 60));
+    }
+    void ArrangeLibrary() {
+        if (collectionPanel == null) return;
+        var parent = artwork.Parent as Panel;
+        if (parent != null) parent.Children.Remove(artwork);
+        if (catalog.layout == "Panorama") {
+            Grid.SetColumnSpan(artwork,3);
+            columns.Children.Add(artwork);
+        } else if (catalog.layout != "Compact") DockAbove(collectionPanel,artwork);
+        SizePreview();
+    }
+    static void AddSource(ContextMenu menu, string name, Action action) {
+        var entry = new MenuItem { Header = name };
+        entry.Click += delegate { action(); };
+        menu.Items.Add(entry);
+    }
     static WrapPanel Row(params UIElement[] controls) {
         var row = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
         foreach (var control in controls) row.Children.Add(control);
@@ -289,15 +328,16 @@ partial class LibraryWindow : Window {
     }
 
     static Border Card(UIElement content) {
-        return new Border { Child = content, Padding = new Thickness(14), CornerRadius = new CornerRadius(12),
-            BorderThickness = new Thickness(1), BorderBrush = Themed ? BorderColor : SystemColors.WindowTextBrush,
-            Background = Themed ? PanelColor : SystemColors.WindowBrush };
+        var panel = new Border { Child = content, Padding = new Thickness(16), CornerRadius = new CornerRadius(18), Background = SystemColors.WindowBrush };
+        if (Themed) panel.SetResourceReference(Border.BackgroundProperty, "Panel");
+        return panel;
     }
 
     static Button Action(string text, Action click, bool primary = false) {
         var button = new Button { Content = text, Margin = new Thickness(0,5,6,0) };
         if (primary && Themed) {
-            button.Background = button.BorderBrush = Pink;
+            button.SetResourceReference(BackgroundProperty,"Accent");
+            button.SetResourceReference(BorderBrushProperty,"Accent");
             button.Foreground = Brushes.Black;
         }
         button.Click += delegate { click(); };
@@ -308,9 +348,9 @@ partial class LibraryWindow : Window {
         var items = new Style(typeof(ListBoxItem), Themed ? (Style)FindResource("LibraryItem") : null);
         items.Setters.Add(new Setter(System.Windows.Automation.AutomationProperties.NameProperty, new Binding("DisplayTitle")));
         if (Themed) {
-            list.Background = PanelColor;
+            list.Background = Brushes.Transparent;
             list.BorderThickness = new Thickness(0);
-            list.Foreground = Foreground;
+            list.SetResourceReference(ForegroundProperty,"Text");
         }
         ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Disabled);
         list.ItemContainerStyle = items;
@@ -354,8 +394,8 @@ partial class LibraryWindow : Window {
             if (catalog.engine != null) installed.AddRange(Library.Discover(catalog.engine));
             ShowAvailable();
             status.Text = catalog.engine == null
-                ? "Wallpaper Engine wasn't found. Open it or choose Find Wallpaper Engine."
-                : installed.Count == 0 ? "Download a wallpaper in Wallpaper Engine, then choose Refresh." : "";
+                ? "Wallpaper Engine wasn't found. Open Sources and choose Find Wallpaper Engine."
+                : installed.Count == 0 ? "Download a wallpaper in Wallpaper Engine, then refresh under Sources." : "";
         } catch (Exception error) { status.Text = "Unable to read the library. " + error.Message; }
     }
 
