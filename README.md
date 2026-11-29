@@ -9,7 +9,7 @@ Switch between your Wallpaper Engine favorites with **Outline**. A thin line tra
 ## 📦 Install
 
 1. Open Wallpaper Engine on a Windows 10 or 11 x64 PC. Let Steam finish downloading the wallpapers you want to use.
-2. Download the [Windows installer ZIP](https://github.com/SDrifter/Wallpaper-Engine-Picker/releases/latest/download/Wallpaper-Engine-Picker-Windows-x64.zip), extract it, and double-click **Install.cmd**. The ZIP includes the offline preview and outline tools.
+2. Download and run [Wallpaper Engine Picker Setup for Windows x64](https://github.com/SDrifter/Wallpaper-Engine-Picker/releases/latest/download/Wallpaper-Engine-Picker-Setup-x64.exe). It installs the picker and its offline preview tools for your Windows account. Leave **Open the wallpaper library** selected and click **Finish**.
 3. In the library, choose an installed wallpaper, click **Add to picker**, then **Save and open picker**. **Sources** lets you refresh, add the current wallpaper, or browse to a project.
 
 Use **← / →** or the scroll wheel to browse, **Enter** to apply, **Esc** to close, and **F2** to manage the library. Set a global shortcut in **Settings** to open the picker from your desktop.

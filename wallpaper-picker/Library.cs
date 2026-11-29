@@ -47,7 +47,7 @@ static class Library {
         if (!File.Exists(python)) python = Path.Combine(Program.Root, @"import-runtime\Scripts\python.exe");
         var worker = Path.Combine(Program.Root, "import_art.py");
         if (!File.Exists(python) || !File.Exists(worker))
-            throw new FileNotFoundException("Run Install.cmd to install the wallpaper import tools.");
+            throw new FileNotFoundException("Run Wallpaper Engine Picker Setup to install the wallpaper import tools.");
         string args = "-I " + string.Join(" ", new[] {worker, engine, item.project}.Select(path => "\"" + path + "\""));
         var start = new ProcessStartInfo(python,args) { UseShellExecute=false, CreateNoWindow=true,
             RedirectStandardOutput=true, RedirectStandardError=true };
