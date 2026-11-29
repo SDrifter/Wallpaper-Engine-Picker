@@ -2,6 +2,8 @@
 
 Switch between your Wallpaper Engine favorites with **Outline**. A thin line traces the subject over your old wallpaper, then the new scene grows outward from it.
 
+![The picker scrolling through a collection of animated wallpapers](assets/showcase/picker.gif)
+
 ![A white line traces Denji over the purple katana wallpaper, then his jacket and the surrounding manga panels come into view](assets/showcase/outline.gif)
 
 ## 📦 Install
@@ -11,8 +13,6 @@ Switch between your Wallpaper Engine favorites with **Outline**. A thin line tra
 3. In the library, choose an installed wallpaper, click **Add to picker**, then **Save and open picker**. **Sources** lets you refresh, add the current wallpaper, or browse to a project.
 
 Use **← / →** or the scroll wheel to browse, **Enter** to apply, **Esc** to close, and **F2** to manage the library. Set a global shortcut in **Settings** to open the picker from your desktop.
-
-![The picker scrolling through a collection of animated wallpapers](assets/showcase/picker.gif)
 
 ## 🎨 Make it yours
 

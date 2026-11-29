@@ -184,7 +184,7 @@ partial class LibraryWindow : Window {
     readonly Grid columns = new Grid();
     readonly Grid artwork = new Grid { Margin = new Thickness(0,0,0,12) };
     DockPanel collectionPanel;
-    readonly Image preview = new Image { Stretch = Stretch.Fill };
+    readonly Image preview = new Image { Stretch = Stretch.UniformToFill };
     internal static void ApplyTheme(Window window) {
         if (!Themed) return;
         using (var theme = typeof(LibraryWindow).Assembly.GetManifestResourceStream("LibraryTheme.xaml"))
