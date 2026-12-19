@@ -6,10 +6,35 @@ import struct
 import tempfile
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PIL import Image
 
 worker = runpy.run_path(str(Path(__file__).resolve().parents[1] / "wallpaper-picker" / "import_art.py"))
+cv2.setNumThreads(2)
+
+
+def package(assets):
+    def string(s):
+        return struct.pack("<I", len(s)) + s.encode()
+
+    table, body = bytearray(), bytearray()
+    for key, value in assets.items():
+        table.extend(string(key) + struct.pack("<II", len(body), len(value)))
+        body.extend(value)
+    return string("PKGV0022") + struct.pack("<I", len(assets)) + table + body
+
+
+def png(texture):
+    stream = io.BytesIO()
+    Image.fromarray(texture).save(stream, format="PNG")
+    return stream.getvalue()
+
+
+def iou(mask, expected):
+    return 0 if mask is None else (mask & expected).sum() / (mask | expected).sum()
+
+
 # Two DXT5 blocks with opposite alpha, wrapped in the scene's compressed texture format.
 blocks = b"".join(bytes([alpha, 255 - alpha]) + bytes(6) + struct.pack("<HHI", 65535, 0, 0)
                   for alpha in (255, 0))
@@ -34,23 +59,15 @@ texture[12:168, 15:245, 3] = 255
 source = Image.fromarray(texture)
 frame = Image.new("RGB", (960, 540), "white")
 frame.paste(source, (360, 200), source)
-stream = io.BytesIO()
-source.save(stream, format="PNG")
 assets = {"scene.json": json.dumps({"objects": [{"image": "models/subject.json"}]}).encode(),
-          "materials/subject.tex": stream.getvalue()}
-def string(s):
-    return struct.pack("<I", len(s)) + s.encode()
+          "materials/subject.tex": png(texture)}
 with tempfile.TemporaryDirectory() as folder:
     pkg = Path(folder) / "scene.pkg"
-    table, body = bytearray(), bytearray()
-    for key, value in assets.items():
-        table.extend(string(key) + struct.pack("<II", len(body), len(value)))
-        body.extend(value)
-    pkg.write_bytes(string("PKGV0022") + struct.pack("<I", len(assets)) + table + body)
+    pkg.write_bytes(package(assets))
     mask = worker["layer_mask"](frame, pkg)
     expected = np.zeros((540, 960), bool)
     expected[212:368, 375:605] = True
-    assert mask is not None and (mask & expected).sum() / (mask | expected).sum() > .94
+    assert iou(mask, expected) > .94
 
 flat = frame.resize((1920, 1080))
 mask = worker["cutout"](flat)
@@ -72,7 +89,7 @@ photo = Image.fromarray(thin)
 narrow = worker["cutout"](photo)
 expected = np.zeros(thin.shape[:2], bool)
 expected[32:264, 414:422] = True
-assert narrow is not None and (expected & narrow).sum() / (expected | narrow).sum() > .75
+assert iou(narrow, expected) > .75
 outline = np.asarray(worker["reveal_map"](photo, narrow))
 assert np.unique(outline[:, :, 1]).size > 60 and outline[:, :, 2].max() == 255
 print("Off-center narrow subject retained a progressive outline on textured artwork.")
@@ -83,7 +100,6 @@ ambiguous[80:270,470:570] = (190,70,85)
 assert worker["cutout"](Image.fromarray(ambiguous)) is None
 print("Equal competing subjects select the pixel transition.")
 # A blank opening frame must not erase a subject that persists in the recording.
-import cv2
 with tempfile.TemporaryDirectory() as folder:
     movie = Path(folder) / "sample.avi"
     writer = cv2.VideoWriter(str(movie), cv2.VideoWriter_fourcc(*"MJPG"), 12, photo.size)
@@ -112,4 +128,107 @@ shifted = np.roll(figure, 90, axis=1)
 moved = Image.fromarray(np.roll(background, 90, axis=1))
 assert worker["same_subject"](still, figure, moved, shifted)
 assert not worker["same_subject"](still, figure, Image.new("RGB", still.size, "white"), shifted)
+assert not worker["same_subject"](still, figure, Image.new("RGB", still.size, "white"), figure)
 print("Attached silhouettes and moving subjects passed.")
+
+# The larger terrain layer occupies two thirds of the image. The intended
+# subject has an aliased material, unequal X/Y scale and an interior opening.
+rng = np.random.default_rng(42)
+texture = np.zeros((300, 470, 4), np.uint8)
+texture[:, :, :3] = rng.integers(0, 240, (300, 470, 3), dtype=np.uint8)
+alpha = np.zeros(texture.shape[:2], np.uint8)
+cv2.fillPoly(alpha, [np.int32([(80, 22), (420, 25), (445, 179), (354, 270), (85, 232), (24, 106)])], 255)
+cv2.circle(alpha, (126, 114), 40, 0, -1)
+texture[:, :, 3] = alpha
+texture[alpha == 0] = 0
+terrain = np.zeros((540, 960, 4), np.uint8)
+terrain[180:, :, :3] = rng.integers(0, 195, (360, 960, 3), dtype=np.uint8)
+terrain[180:, :, 3] = 255
+assets = {"scene.json": b'{"objects":[{"image":"models/terrain.json"},{"image":"models/panel.json"}]}',
+          "models/panel.json": b'{"material":"materials/paint.json"}',
+          "materials/paint.json": b'{"passes":[{"textures":["variant"]}]}',
+          "materials/variant.tex": png(texture), "materials/terrain.tex": png(terrain)}
+with tempfile.TemporaryDirectory() as folder:
+    pkg = Path(folder) / "scene.pkg"
+    pkg.write_bytes(package(assets))
+    warped = cv2.warpAffine(texture, np.float32([[1.12, .03, 190], [-.01, .85, 100]]), (960, 540))
+    frame = Image.new("RGB", (960, 540), "white")
+    for layer in (Image.fromarray(terrain), Image.fromarray(warped)):
+        frame.paste(layer, (0, 0), layer)
+    matched = worker["cutout"](frame, pkg)
+    overlap = iou(matched, warped[:, :, 3] > 127)
+    assert overlap > .97, overlap
+    print(f"Transformed layer against competing terrain passed with {overlap:.2%} mask IoU.")
+
+# Uneven margins, a noisy sky and several stripes crossing behind a flat subject.
+# Its round opening should stay transparent while the dark decoration stays inside.
+h, w = 720, 1280
+y, x = np.ogrid[:h, :w]
+scene = np.empty((h, w, 3), np.float32)
+scene[:] = [30, 66, 95]
+scene += x[:, :, None] / w * [40, 104, 66]
+scene[y + x*.035 > 440] = [64, 158, 123]
+scene[y + x*.035 > 510] = [39, 89, 81]
+scene[y + x*.035 > 530] = [53, 72, 68]
+scene += rng.normal(0, 8, (h, w, 1))
+expected = np.zeros((h, w), np.uint8)
+shape = [(160, 313), (315, 184), (546, 182), (712, 340), (838, 365), (816, 532), (189, 538)]
+cv2.fillPoly(expected, [np.int32(shape)], 1)
+cv2.circle(expected, (319, 324), 75, 0, -1)
+board = np.uint8(np.clip(scene, 0, 255))
+board[expected != 0] = (183, 77, 101)
+board[447:493, 270:760] = (24, 39, 53)
+photo = Image.fromarray(board)
+found = worker["cutout"](photo)
+overlap = iou(found, expected)
+assert overlap > .98, overlap
+atlas = np.asarray(worker["reveal_map"](photo, found))
+boundary = cv2.morphologyEx(expected, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+assert (atlas[:, :, 2][boundary != 0] > 0).mean() > .97
+assert (atlas[:, :, 1][atlas[:, :, 2] > 0] > 0).all()
+assert atlas[324, 319, 0] > atlas[465, 319, 0]
+print(f"Flat subject and inner contour passed with {overlap:.3%} mask IoU.")
+
+# Clipped edges, pinholes and scattered specks should not generate fake lines.
+clipped = np.zeros((360, 640), np.uint8)
+clipped[100:, 210:330] = 1
+clipped[150:154, 275:279] = 0
+edge = np.asarray(worker["reveal_map"](blank, clipped))[:, :, 2]
+assert not edge[-1, 220:320].any() and not edge[144:164, 265:290].any()
+assert edge[250, 210] > 100
+specks = np.zeros_like(clipped)
+specks[::12, ::12] = 1
+assert np.array_equal(worker["reveal_map"](blank, specks), worker["reveal_map"](blank, None))
+print("Clipped edges, pinhole filtering, and fragment fallback passed.")
+
+# Reuse an ambiguous v3 poster offline and keep the pixel transition on resave.
+prepare = worker["prepare"]
+with tempfile.TemporaryDirectory() as folder:
+    previous_root = prepare.__globals__["ROOT"]
+    prepare.__globals__["ROOT"] = Path(folder)
+    try:
+        project = Path(folder) / "project.json"
+        project.write_text('{"type":"video"}', encoding="utf-8")
+        try:
+            prepare("", project)
+        except RuntimeError as error:
+            assert "Open Wallpaper Engine" in str(error)
+        else:
+            raise AssertionError("Attempted an uncached render with the engine closed")
+        cache, = (Path(folder) / "imports-v4").iterdir()
+        prior = cache / "outline-frame-v3.jpg"
+        blank.save(prior)
+        result = prepare("", project)
+        poster, atlas = Path(result["poster"]), Path(result["atlas"])
+        assert poster.name == "outline-frame-v4.jpg" and atlas.name == "outline-v4.png"
+        assert prior.exists()
+        with Image.open(atlas) as fallback:
+            assert not np.asarray(fallback)[:, :, 2].any()
+        modified = atlas.stat().st_mtime_ns
+        assert prepare("", project) == result and atlas.stat().st_mtime_ns == modified
+        prior.unlink()
+        atlas.unlink()
+        assert prepare("", project) == result and atlas.exists()
+    finally:
+        prepare.__globals__["ROOT"] = previous_root
+print("Offline cache migration, fallback reuse and partial cache recovery passed.")

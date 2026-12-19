@@ -33,16 +33,28 @@ static class Library {
     }
 
     internal static bool NeedsArtwork(Wallpaper item) {
-        var oldMap = item.atlas != null && item.atlas.StartsWith(Path.Combine(Program.Root, "imports-v3") + Path.DirectorySeparatorChar,
-            StringComparison.OrdinalIgnoreCase);
-        bool singleFrameMap = item.atlas != null && item.atlas.StartsWith(Path.Combine(Program.Root, "imports-v4") + Path.DirectorySeparatorChar,
-            StringComparison.OrdinalIgnoreCase) && !Paths.Equals(Path.GetFileName(item.atlas),"outline-v3.png");
-        return File.Exists(item.project) && (singleFrameMap || oldMap || (item.motion != null && !File.Exists(item.motion)) || !File.Exists(item.atlas) || !File.Exists(item.photo) || !File.Exists(item.poster));
+        return NeedsArtworkIn(Program.Root, item);
+    }
+
+    static bool NeedsArtworkIn(string root, Wallpaper item) {
+        if (!File.Exists(item.project)) return false;
+        if (!File.Exists(item.atlas) || !File.Exists(item.photo) || !File.Exists(item.poster)
+                || (item.motion != null && !File.Exists(item.motion))) return true;
+        // Leave manually prepared artwork alone. Only upgrade maps in our import folders.
+        foreach (var legacy in new[] { "imports-v1", "imports-v2", "imports-v3" })
+            if (item.atlas.StartsWith(Path.Combine(root, legacy) + Path.DirectorySeparatorChar,
+                    StringComparison.OrdinalIgnoreCase)) return true;
+        if (!item.atlas.StartsWith(Path.Combine(root, "imports-v4") + Path.DirectorySeparatorChar,
+                StringComparison.OrdinalIgnoreCase)) return false;
+        // The best frame can change during a rescan, so the map and poster must move together.
+        var poster = Path.Combine(Path.GetDirectoryName(item.atlas), "outline-frame-v4.jpg");
+        return !Paths.Equals(Path.GetFileName(item.atlas), "outline-v4.png")
+            || !Paths.Equals(item.poster, poster) || !Paths.Equals(item.photo, poster);
     }
 
     internal static void PrepareArtwork(string engine, Wallpaper item) {
-        if (!IsEngine(engine) || !EngineRunning())
-            throw new InvalidOperationException("Open Wallpaper Engine, then save again to prepare the wallpaper.");
+        // Cached frames can be rescanned offline. Only allow live capture when the engine is running.
+        if (!IsEngine(engine) || !EngineRunning()) engine = "";
         var python = Path.Combine(Program.Root, @"offline-runtime\python.exe");
         if (!File.Exists(python)) python = Path.Combine(Program.Root, @"import-runtime\Scripts\python.exe");
         var worker = Path.Combine(Program.Root, "import_art.py");
@@ -396,6 +408,8 @@ partial class LibraryWindow : Window {
             status.Text = catalog.engine == null
                 ? "Wallpaper Engine wasn't found. Open Sources and choose Find Wallpaper Engine."
                 : installed.Count == 0 ? "Download a wallpaper in Wallpaper Engine, then refresh under Sources." : "";
+            if (catalog.engine != null && selected.Any(Library.NeedsArtwork))
+                status.Text = "Click Save to refresh previews and update older outlines.";
         } catch (Exception error) { status.Text = "Unable to read the library. " + error.Message; }
     }
 

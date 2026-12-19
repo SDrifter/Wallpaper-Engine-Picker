@@ -180,8 +180,24 @@ def layer_texture(data):
     return None
 
 
+def align_layer(src, tgt):
+    """Prefer a rigid fit unless the inliers support unequal X and Y scaling."""
+    transform, keep = cv2.estimateAffinePartial2D(src, tgt, ransacReprojThreshold=2.5)
+    inliers = int(keep.sum()) if transform is not None else 0
+    if len(src) >= 14:
+        affine, accepted = cv2.estimateAffine2D(src, tgt, ransacReprojThreshold=2.5)
+        if affine is not None and accepted.sum() > max(12, inliers * 1.20):
+            # Disallow near-singular fits from repeated lines of text or tiled textures.
+            major, minor = np.linalg.svd(affine[:, :2], compute_uv=False)
+            if minor > .5 * major and np.linalg.det(affine[:, :2]) > 0:
+                transform, inliers = affine, int(accepted.sum())
+    if transform is None or inliers < max(9, len(src) * .35):
+        return None, 0
+    return transform, inliers
+
+
 def layer_mask(image, package):
-    """Align a transparent scene texture to the actual render using ORB corner matches."""
+    """Match transparent material layers to the rendered frame, in poster coordinates."""
     if not package or not package.is_file():
         return None
     with package.open("rb") as source:
@@ -209,11 +225,28 @@ def layer_mask(image, package):
             source.seek(base + offset)
             return source.read(size)
 
+        def texture_key(model):
+            # A custom model often points to a differently named material and texture.
+            # Resolve package keys only. Never open a path supplied by scene metadata.
+            try:
+                model_data = json.loads(read(model, 256_000))
+                material = json.loads(read(model_data["material"], 512_000))
+                texture = material["passes"][0]["textures"][0]
+                if isinstance(texture, str):
+                    key = "materials/" + texture + ".tex"
+                    if key in entries:
+                        return key
+            except (ValueError, KeyError, TypeError, IndexError, RecursionError):
+                pass
+            return "materials/" + Path(model).stem + ".tex"
+
         scene = json.loads(read("scene.json", 5_000_000))
         if not isinstance(scene, dict) or not isinstance(scene.get("objects"), list):
             return None
         detector = cv2.ORB_create(nfeatures=2500)
-        frame = cv2.cvtColor(np.asarray(image.resize((960, 540))), cv2.COLOR_RGB2GRAY)
+        scale = min(1., 960 / image.width, 540 / image.height)
+        size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+        frame = cv2.cvtColor(np.asarray(image.resize(size)), cv2.COLOR_RGB2GRAY)
         dst, descriptors = detector.detectAndCompute(frame, None)
         if descriptors is None:
             return None
@@ -229,7 +262,7 @@ def layer_mask(image, package):
             if len(seen) > 32:
                 break
             # Both embedded PNG and BC3 textures can retain the original silhouette.
-            key = "materials/" + Path(model).stem + ".tex"
+            key = texture_key(model)
             if key not in entries:
                 continue
             offset, length = entries[key]
@@ -244,14 +277,21 @@ def layer_mask(image, package):
             if texture is None:
                 continue
             with texture:
-                if texture.mode != "RGBA" or texture.width * texture.height > 20_000_000:
+                if texture.width * texture.height > 20_000_000:
                     continue
+                # Keep the continuous alpha until the final warp. Quantizing and
+                # resampling a binary silhouette here used to erase fine details.
+                if texture.mode == "P" and "transparency" in texture.info:
+                    texture = texture.convert("RGBA")
+                if texture.mode != "RGBA":
+                    continue
+                alpha = np.asarray(texture.getchannel("A"))
                 texture.thumbnail((960, 540), Image.Resampling.LANCZOS)
-                alpha = np.uint8(np.asarray(texture.getchannel("A")) > 128)
-                if not .03 < alpha.mean() < .97:
+                solid = cv2.threshold(np.asarray(texture.getchannel("A")), 128, 255, cv2.THRESH_BINARY)[1]
+                if not .002 < cv2.countNonZero(solid) / solid.size < .985:
                     continue
                 gray = np.asarray(texture.convert("L"))
-            points, desc = detector.detectAndCompute(gray, alpha * 255)
+            points, desc = detector.detectAndCompute(gray, solid)
             if desc is None or len(desc) < 10:
                 continue
             pairs = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(desc, descriptors, k=2)
@@ -260,14 +300,29 @@ def layer_mask(image, package):
                 continue
             src = np.float32([points[m.queryIdx].pt for m in good])
             tgt = np.float32([dst[m.trainIdx].pt for m in good])
-            transform, keep = cv2.estimateAffinePartial2D(src, tgt, ransacReprojThreshold=2.5)
-            if transform is None or keep.sum() < max(9, len(good) * .35):
+            transform, inliers = align_layer(src, tgt)
+            if transform is None:
                 continue
-            mask = cv2.warpAffine(alpha, transform, (960, 540), flags=cv2.INTER_NEAREST)
-            area = mask.mean()
-            score = area * min(1, keep.sum() / 40)
+            candidate = cv2.warpAffine(solid, transform, size, flags=cv2.INTER_NEAREST)
+            area = cv2.countNonZero(candidate) / candidate.size
+            # Large backdrops (mountains, walls, sky) otherwise outrank the subject
+            # purely by area. Penalize frame-spanning layers and weak matches.
+            _, _, width, height = cv2.boundingRect(candidate)
+            score = min(area, .25) * min(1, inliers / 40) * inliers / len(good)
+            if width >= size[0] * .98 and height >= size[1] * .80:
+                score *= .06
+            elif width >= size[0] * .98 or area > .58:
+                score *= .15
             if .001 < area < .75 and score > best_score:
-                best, best_score = mask, score
+                # Convert both pixel-center coordinate systems without a half-pixel shift.
+                src_scale = np.array(gray.shape[::-1]) / alpha.shape[::-1]
+                dst_scale = np.array(image.size) / size
+                transform[:, 2] += transform[:, :2] @ ((src_scale - 1) * .5)
+                transform[:, :2] *= src_scale
+                transform *= dst_scale[:, None]
+                transform[:, 2] += (dst_scale - 1) * .5
+                best = np.uint8(cv2.warpAffine(alpha, transform, image.size) > 127)
+                best_score = score
         return best
 
 
@@ -405,6 +460,100 @@ def smooth_mask(mask, size):
     return np.uint8(cv2.resize(coverage, size, interpolation=cv2.INTER_CUBIC) >= .5)
 
 
+def snap_edges(mask, image):
+    """Use local foreground and background samples to refine just the boundary band."""
+    radius = max(2, round(image.width / 480))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1,) * 2)
+    y, x = np.nonzero(cv2.morphologyEx(mask, cv2.MORPH_GRADIENT, kernel))
+    if not len(y) or len(y) > mask.size * .30:
+        return mask
+    # Smooth normals keep nearby details separate. Sample along each normal
+    # instead of matching the pixel to a single color for the entire object.
+    soft = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), radius * .7)
+    dx = cv2.Sobel(soft, cv2.CV_32F, 1, 0)[y, x]
+    dy = cv2.Sobel(soft, cv2.CV_32F, 0, 1)[y, x]
+    step = (radius + 1) / np.maximum(np.hypot(dx, dy), .01)
+    dx, dy = np.rint(dx * step).astype(int), np.rint(dy * step).astype(int)
+    rgb = np.asarray(image)
+
+    def sample(sign):
+        u = np.clip(x + sign * dx, 0, image.width - 1)
+        v = np.clip(y + sign * dy, 0, image.height - 1)
+        return rgb[v, u].astype(np.float32), mask[v, u]
+
+    fg, inside = sample(1)
+    bg, outside = sample(-1)
+    delta = fg - bg
+    strength = np.sum(delta * delta, axis=1)
+    projection = np.sum((rgb[y, x] - bg) * delta, axis=1) / np.maximum(1, strength)
+    # Keep the prior for poor contrast, thin strands and uncertain color matches.
+    eligible = (inside == 1) & (outside == 0) & (strength > 24**2)
+    confident = eligible & (np.abs(projection - .5) > .16)
+    result = mask.copy()
+    result[y[confident], x[confident]] = projection[confident] > .5
+    return cv2.medianBlur(result, 3)
+
+
+def palette_mask(rgb):
+    """Find a coherent subject against backgrounds with several different colors."""
+    h, w = rgb.shape[:2]
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    lab[:, :, 0] *= .65  # tolerate highlights and shadows of the same background
+    border = np.concatenate([strip.reshape(-1, 3) for strip in
+                             (lab[::2, :32:2], lab[::2, -32::2],
+                              lab[:20:2, ::2], lab[-14::2, ::2])])
+    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 15, .8)
+    _, _, centers = cv2.kmeans(border, 18, None, criteria, 1, cv2.KMEANS_PP_CENTERS)
+    distance = cv2.batchDistance(lab.reshape(-1, 3), centers, cv2.CV_32F, normType=cv2.NORM_L2, K=1)[0]
+    distance = cv2.GaussianBlur(distance.reshape(h, w), (0, 0), 1.1)
+    threshold = max(23, np.percentile(distance, 75))
+    seeds = np.uint8(distance > threshold)
+    seeds = cv2.morphologyEx(seeds, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+    contours, _ = cv2.findContours(seeds, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+    ranked = sorted(contours, key=cv2.contourArea, reverse=True)
+    main = ranked[0]
+    area = cv2.contourArea(main)
+    x, y, width, height = cv2.boundingRect(main)
+    if (not .012 < area / seeds.size < .62 or area < .25 * width * height or
+            width > .82 * w or height > .92 * h or min(x, y, w-x-width, h-y-height) < 3 or
+            (len(ranked) > 1 and cv2.contourArea(ranked[1]) > .60 * area)):
+        return None
+    # Do not treat every pixel of the bounding box as the subject. Use only the
+    # most distinctive colors as fixed seeds; the cut can recover neutral parts.
+    anchor = cv2.drawContours(np.zeros_like(seeds), [main], 0, 1, -1)
+    core = (anchor != 0) & (distance > threshold * 1.35)
+    if core.sum() < area * .22:
+        return None
+    pad = max(4, min(16, int(min(width, height) * .05)))
+    labels = np.zeros_like(seeds)
+    labels[max(1, y-pad):min(h-1, y+height+pad),
+           max(1, x-pad):min(w-1, x+width+pad)] = cv2.GC_PR_FGD
+    # Preserve large openings that confidently match the backdrop. Erode the
+    # suggestion so small highlights and seams do not puncture the subject.
+    opening = anchor & cv2.erode(np.uint8(distance < 6), np.ones((13, 13), np.uint8))
+    if opening.sum() > .001 * labels.size:
+        labels[opening != 0] = cv2.GC_PR_BGD
+    labels[core] = cv2.GC_FGD
+    cv2.grabCut(rgb, labels, None, np.zeros((1, 65)), np.zeros((1, 65)), 3, cv2.GC_INIT_WITH_MASK)
+    count, parts, stats, _ = cv2.connectedComponentsWithStats(labels % 2)
+    if count <= 1:
+        return None
+    winner = 1 + np.bincount(parts[core], minlength=count)[1:].argmax()
+    if stats[winner, cv2.CC_STAT_AREA] > 2.5 * area:
+        return None
+    mask = np.uint8(parts == winner)
+    # Gradual patches of light and sky can have a distinctive palette too.
+    # Require the proposed contour to follow visible color boundaries.
+    band = cv2.morphologyEx(mask, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) != 0
+    dx = cv2.Sobel(rgb, cv2.CV_32F, 1, 0)[band]
+    dy = cv2.Sobel(rgb, cv2.CV_32F, 0, 1)[band]
+    if np.mean(np.sum(dx*dx + dy*dy, axis=1) > (4 * 32)**2) < .67:
+        return None
+    return mask
+
+
 def silhouette_mask(rgb):
     """Find a bounded dark or light silhouette against a textured background."""
     height, width = rgb.shape[:2]
@@ -448,7 +597,7 @@ def cutout(image, package=None):
     except (OSError, ValueError, KeyError, TypeError, struct.error, Image.DecompressionBombError, cv2.error):
         mask = None
     if mask is not None:
-        return smooth_mask(mask, image.size)
+        return snap_edges(mask, image)
 
     rgb = np.asarray(image.resize((640, 360)))
     # A pillarboxed group's black bars are not its background colors.
@@ -459,6 +608,9 @@ def cutout(image, package=None):
         left, right = int(active[0]), int(active[-1]) + 1
     crop = np.ascontiguousarray(rgb[:, left:right])
     mask = margin_mask(crop)
+    if mask is None:
+        mask = palette_mask(crop)
+        cv2.setRNGSeed(793)
     if mask is None:
         mask = focal_mask(crop)
         color = contrast_mask(crop)
@@ -484,7 +636,7 @@ def cutout(image, package=None):
             return None
     full = np.zeros(rgb.shape[:2], np.uint8)
     full[:, left:right] = mask
-    return smooth_mask(full, image.size)
+    return snap_edges(smooth_mask(full, image.size), image)
 
 
 def margin_mask(rgb):
@@ -518,45 +670,73 @@ def margin_mask(rgb):
     return refined
 
 
-def reveal_map(image,mask):
-    w,h=image.size
-    rng=np.random.default_rng(793)
-    def noise(nx,ny):
-        field=rng.random((ny,nx),dtype=np.float32)
-        return cv2.resize(field,(w,h),interpolation=cv2.INTER_CUBIC)-.5
-    phase=np.zeros((h,w),np.uint8)
-    edge=phase.copy()
-    if mask is None or not .001<mask.mean()<.86:
-        seeds=np.ones((h,w),np.uint8)
-        seeds[rng.integers(0,h,90),rng.integers(0,w,90)]=0
-        field=cv2.distanceTransform(seeds,cv2.DIST_L2,5)+37*noise(26,15)+13*noise(93,52)
+def trace_contours(mask):
+    """Keep meaningful openings in a silhouette, without tracing every pinhole."""
+    if mask is None or not .001 < mask.mean() < .86:
+        return []
+    contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    parents = hierarchy[0, :, 3]
+    areas = [cv2.contourArea(c) / mask.size for c in contours]
+    return [c for c, area, parent in zip(contours, areas, parents)
+            if (parent < 0 and area >= .0005) or
+               (parent >= 0 and areas[parent] >= .0005 and area >= .0002)]
+
+
+def reveal_map(image, mask):
+    w, h = image.size
+    rng = np.random.default_rng(793)
+
+    def noise(nx, ny):
+        field = rng.random((ny, nx), dtype=np.float32)
+        return cv2.resize(field, (w, h), interpolation=cv2.INTER_CUBIC) - .5
+
+    phase = np.zeros((h, w), np.uint8)
+    edge = phase.copy()
+    contours = trace_contours(mask)
+    if not contours:
+        seeds = np.ones((h, w), np.uint8)
+        seeds[rng.integers(0, h, 90), rng.integers(0, w, 90)] = 0
+        field = cv2.distanceTransform(seeds, cv2.DIST_L2, 5) + 37*noise(26, 15) + 13*noise(93, 52)
         # Quantize the growth front into little blocks, leaving the actual art sharp.
-        field=cv2.resize(cv2.resize(field,(w//5,h//5)),(w,h),interpolation=cv2.INTER_NEAREST)
-        reveal=.015+.965*cv2.normalize(field,None,0,1,cv2.NORM_MINMAX)
+        blocks = cv2.resize(field, (max(1, w//5), max(1, h//5)))
+        field = cv2.resize(blocks, (w, h), interpolation=cv2.INTER_NEAREST)
+        reveal = .015 + .965*cv2.normalize(field, None, 0, 1, cv2.NORM_MINMAX)
     else:
-        contours,_=cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_NONE)
-        mask=np.zeros_like(mask)
+        # Fill all paths together using even/odd crossings, including interior holes.
+        mask = cv2.drawContours(np.zeros_like(mask), contours, -1, 1, -1)
         for contour in contours:
-            if cv2.contourArea(contour)<w*h*.001: continue
-            cv2.drawContours(mask,[contour],0,1,-1)
-            pts=contour[:,0,:]
-            pts=np.roll(pts,-int(np.argmin(pts[:,1])),axis=0)
-            for index in range(128):
-                segment=pts[index*len(pts)//128:(index+1)*len(pts)//128+1]
-                if len(segment)>1: cv2.polylines(phase,[segment],False,1+2*index,3)
-            cv2.drawContours(edge,[contour],0,255,2,cv2.LINE_AA)
-        inside=cv2.distanceTransform(mask,cv2.DIST_L2,5)
-        outside=cv2.distanceTransform(1-mask,cv2.DIST_L2,5)
-        irregular=.085*noise(18,10)+.026*noise(74,42)
-        reveal=np.where(mask,.27+.19*inside/max(1,inside.max())+irregular*.22,
-                        .47+.49*outside/max(1,outside.max())+irregular)
-    return Image.fromarray(np.dstack((np.uint8(np.clip(reveal,0,1)*255),phase,edge)))
+            points = contour[:, 0, :]
+            points = np.roll(points, -int(np.argmin(points[:, 1])), axis=0)
+            points = np.vstack((points, points[0]))
+            # Equal arc lengths give a consistent tracing speed on diagonals and curves.
+            length = np.r_[0., np.cumsum(np.hypot(*np.diff(points, axis=0).T))]
+            breaks = np.searchsorted(length, np.linspace(0, length[-1], 129))
+            for index, (start, end) in enumerate(zip(breaks, breaks[1:])):
+                if end > start:
+                    cv2.polylines(phase, [points[start:end+1]], False, 1 + 2*index, 5)
+            cv2.drawContours(edge, [contour], 0, 255, 2, cv2.LINE_AA)
+        # A subject cut off by the viewport should not draw a line along the frame.
+        edge[cv2.morphologyEx(mask, cv2.MORPH_GRADIENT, np.ones((7, 7), np.uint8)) == 0] = 0
+        inside = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
+        outside = cv2.distanceTransform(1-mask, cv2.DIST_L2, 5)
+        irregular = .085*noise(18, 10) + .026*noise(74, 42)
+        reveal = np.where(mask, .27 + .19*inside/max(1, inside.max()) + irregular*.22,
+                          .47 + .49*outside/max(1, outside.max()) + irregular)
+    return Image.fromarray(np.dstack((np.uint8(np.clip(reveal, 0, 1)*255), phase, edge)))
 
 
 def same_subject(previous, outline, frame, mask):
     overlap = np.count_nonzero(outline & mask)
     if overlap > .52 * np.count_nonzero(outline | mask):
-        return True
+        # A large jump in area or color can indicate a scene cut, even in the
+        # same position. Subsample to avoid copying entire 1080p frames.
+        a, b = np.count_nonzero(outline), np.count_nonzero(mask)
+        if min(a, b) < .70 * max(a, b):
+            return False
+        common = (outline[::4, ::4] & mask[::4, ::4]) != 0
+        first = np.asarray(previous)[::4, ::4][common].astype(np.int16)
+        second = np.asarray(frame)[::4, ::4][common]
+        return bool(first.size and np.abs(first - second).mean() < 55)
     # A panning wallpaper can move an intact subject out of its previous footprint.
     x, y, w, h = cv2.boundingRect(outline)
     u, v, a, b = cv2.boundingRect(mask)
@@ -621,17 +801,20 @@ def prepare(engine, project):
     cache = ROOT / "imports-v4" / key
     cache.mkdir(parents=True, exist_ok=True)
     kind = str(meta.get("type", "")).lower()
-    poster, atlas = cache / "outline-frame-v3.jpg", cache / "outline-v3.png"
+    poster, atlas = cache / "outline-frame-v4.jpg", cache / "outline-v4.png"
     clip = cache / "hover.mp4" if kind in {"scene", "web"} else None
     if not (poster.exists() and atlas.exists() and (clip is None or clip.exists())):
         with tempfile.TemporaryDirectory(dir=cache) as temp:
             pending = Path(temp)
-            prior = next((cache / name for name in ("outline-frame.jpg", "scan-frame.jpg", "frame.jpg")
-                          if (cache / name).exists()), None)
+            prior_names = (poster.name, "outline-frame-v3.jpg", "outline-frame-v2.jpg",
+                           "outline-frame-v1.jpg", "outline-frame.jpg", "scan-frame.jpg", "frame.jpg")
+            prior = next((cache / name for name in prior_names if (cache / name).is_file()), None)
             if prior and (clip is None or clip.exists()):
                 with Image.open(prior) as source:
                     image = source.convert("RGB")
             elif kind in {"scene", "web", "video"}:
+                if not engine:
+                    raise RuntimeError("Open Wallpaper Engine, then save again to prepare the wallpaper.")
                 image = render(engine, project, pending / clip.name if clip else None)
             elif preview:
                 with Image.open(preview) as source:

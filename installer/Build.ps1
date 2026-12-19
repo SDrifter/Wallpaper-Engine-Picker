@@ -8,9 +8,14 @@ $ErrorActionPreference = 'Stop'
 $runtime = (Get-Item -LiteralPath $RuntimeZip).FullName
 $output = [IO.Directory]::CreateDirectory($OutputDirectory).FullName
 $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-$payload = Join-Path $temp ('wallpaper-picker-build-' + [guid]::NewGuid())
+# Inno Setup still needs room below MAX_PATH for nested runtime packages.
+$payload = Join-Path $temp ('wep-' + [guid]::NewGuid().ToString('N'))
 try {
     & "$PSScriptRoot/../wallpaper-picker/build.ps1" -dest $payload
+    if ((Get-FileHash -LiteralPath "$payload/import_art.py").Hash -ne
+        (Get-FileHash -LiteralPath "$PSScriptRoot/../wallpaper-picker/import_art.py").Hash) {
+        throw 'The outline scanner in the setup payload differs from the source.'
+    }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($runtime, "$payload/offline-runtime")
     & "$payload/offline-runtime/python.exe" -I -B -c 'import cv2, numpy, win32gui, win32ui, PIL, imageio_ffmpeg'

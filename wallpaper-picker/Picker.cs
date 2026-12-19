@@ -204,6 +204,11 @@ class Surface : Window {
         content.Children.Add(label);
         SizeChanged+=delegate {caption.MaxWidth=Math.Max(48,ActualWidth*.85-185);label.Margin=new Thickness(0,ActualHeight*.70,0,0);};
     }
+    static Viewbox TransitionView(Image art) {
+        // Match the centered ImageBrush crop. WPF otherwise anchors an oversized Viewbox at the top left.
+        return new Viewbox {Stretch=Stretch.UniformToFill,Child=art,ClipToBounds=true,
+            HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
+    }
     public void Animate(Wallpaper next,BitmapSource map,double duration,string effect) {
         content.Children.Clear();
         if(next.Frame==null) {
@@ -211,9 +216,9 @@ class Surface : Window {
             return;
         }
         var fx=map==null ? null : new Reveal(new ImageBrush(map){Stretch=Stretch.Fill});
-        var art=new Image {Source=next.Frame,Width=1920,Height=1080,Stretch=Stretch.Fill,Effect=fx};
-        var clip=new Viewbox {Stretch=Stretch.UniformToFill,Child=art,ClipToBounds=true};
-        content.ClipToBounds=true; content.Children.Add(clip);
+        // Apply the shader in the frame's own pixel coordinates before cropping for the display.
+        var art=new Image {Source=next.Frame,Width=next.Frame.PixelWidth,Height=next.Frame.PixelHeight,Stretch=Stretch.Fill,Effect=fx};
+        content.ClipToBounds=true; content.Children.Add(TransitionView(art));
         if (effect=="Crossfade") {
             art.BeginAnimation(OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(duration)));
             return;
@@ -221,7 +226,7 @@ class Surface : Window {
         if (effect=="Wipe") {
             var rectangle=new RectangleGeometry();
             art.Clip=rectangle;
-            rectangle.BeginAnimation(RectangleGeometry.RectProperty,new RectAnimation(new Rect(0,0,0,1080),new Rect(0,0,1920,1080),TimeSpan.FromMilliseconds(duration)) {EasingFunction=new CubicEase {EasingMode=EasingMode.EaseInOut}});
+            rectangle.BeginAnimation(RectangleGeometry.RectProperty,new RectAnimation(new Rect(0,0,0,art.Height),new Rect(0,0,art.Width,art.Height),TimeSpan.FromMilliseconds(duration)) {EasingFunction=new CubicEase {EasingMode=EasingMode.EaseInOut}});
             return;
         }
         fx.BeginAnimation(Reveal.ProgressProperty,new DoubleAnimation(-.035,1.04,TimeSpan.FromMilliseconds(duration)));
@@ -253,6 +258,17 @@ class Program {
             catch(IOException) {} catch(NotSupportedException) {} catch(System.IO.FileFormatException) {}
         }
         return null;
+    }
+    static BitmapSource TransitionMap(Wallpaper item,string effect) {
+        if(effect=="Crossfade" || effect=="Wipe" || item.Frame==null)return null;
+        if(effect!="Pixel spread" && File.Exists(item.atlas)) {
+            var map=Preview(new Wallpaper {poster=item.atlas},0);
+            // A missing or corrupt poster can leave us with a differently cropped fallback image.
+            // Skip the trace instead of stretching a silhouette across unrelated pixels.
+            if(map!=null && Math.Abs((double)map.PixelHeight*item.Frame.PixelWidth/map.PixelWidth-item.Frame.PixelHeight)<=1)
+                return map;
+        }
+        return DefaultMap();
     }
     static BitmapSource DefaultMap() {
         // Small pixel cells spread out from random seeds, just like the prepared landscape maps.
@@ -334,9 +350,8 @@ class Program {
         if(!Library.EngineRunning())
             throw new InvalidOperationException("Start Wallpaper Engine, then reopen the picker.");
         var effect = item.effect ?? catalog.effect;
-        var map = effect=="Crossfade" || effect=="Wipe" ? null :
-            effect!="Pixel spread" && File.Exists(item.atlas) ? Load(item.atlas) : DefaultMap();
         item.Frame=Preview(item,1920,true);
+        var map=TransitionMap(item,effect);
         applying=true;
         double duration=SystemParameters.ClientAreaAnimation ? (catalog.speed=="Quick" ? 800 : catalog.speed=="Slow" ? 2000 : 1350) : 100;
         foreach(var view in surfaces) {

@@ -1,18 +1,33 @@
 # Wallpaper Engine Picker
 
-Switch between your Wallpaper Engine favorites with **Outline**. A thin line traces the subject over your old wallpaper, then the new scene grows outward from it.
+Open your Wallpaper Engine favorites with a shortcut, hover to preview them, and press **Enter** to switch. With **Outline**, a line traces the subject over your old wallpaper before the new scene spreads out from it.
 
-![The picker scrolling through a collection of animated wallpapers](assets/showcase/picker.gif)
+[**Download for Windows 10 or 11 x64**](https://github.com/SDrifter/Wallpaper-Engine-Picker/releases/latest/download/Wallpaper-Engine-Picker-Setup-x64.exe) · [ZIP installer](https://github.com/SDrifter/Wallpaper-Engine-Picker/releases/latest/download/Wallpaper-Engine-Picker-Windows-x64.zip) · [Release notes](https://github.com/SDrifter/Wallpaper-Engine-Picker/releases/latest)
 
-![A white line traces Denji over the purple katana wallpaper, then his jacket and the surrounding manga panels come into view](assets/showcase/outline.gif)
+[![Wallpaper Engine Picker in 32 seconds. Browse the carousel, trace a red sports car, build a library and customize transitions across two displays.](assets/showcase/trailer.webp)](https://github.com/SDrifter/Wallpaper-Engine-Picker/releases/download/v0.4.1/Wallpaper-Engine-Picker-Trailer.mp4)
+
+[Download the trailer with sound](https://github.com/SDrifter/Wallpaper-Engine-Picker/releases/download/v0.4.1/Wallpaper-Engine-Picker-Trailer.mp4) · MP4 · 60 fps · 32 seconds
 
 ## 📦 Install
 
-1. Open Wallpaper Engine on a Windows 10 or 11 x64 PC. Let Steam finish downloading the wallpapers you want to use.
-2. Download and run [Wallpaper Engine Picker Setup for Windows x64](https://github.com/SDrifter/Wallpaper-Engine-Picker/releases/latest/download/Wallpaper-Engine-Picker-Setup-x64.exe). It installs the picker and its offline preview tools for your Windows account. Leave **Open the wallpaper library** selected and click **Finish**.
-3. In the library, choose an installed wallpaper, click **Add to picker**, then **Save and open picker**. **Sources** lets you refresh, add the current wallpaper, or browse to a project.
+1. Open **Wallpaper Engine** and let Steam finish downloading the wallpapers you want to use. Keep it running while the picker prepares new previews.
+2. Run [Wallpaper Engine Picker Setup](https://github.com/SDrifter/Wallpaper-Engine-Picker/releases/latest/download/Wallpaper-Engine-Picker-Setup-x64.exe). It installs the picker and offline preview tools for your Windows account. Leave **Open the wallpaper library** selected and click **Finish**.
+3. Search for an installed wallpaper, click **Add to picker**, then **Save and open picker**. Use **Sources** to refresh the list, add your current wallpaper, browse for a project or locate Wallpaper Engine.
 
-Use **← / →** or the scroll wheel to browse, **Enter** to apply, **Esc** to close, and **F2** to manage the library. Set a global shortcut in **Settings** to open the picker from your desktop.
+**Upgrading to 0.4.1?** Open the library and click **Save** once to refresh older outlines. The picker reuses cached frames and clips when available. Your collection and custom transition choices stay in place.
+
+## Using the picker
+
+Set a global shortcut in **Settings**. The trailer uses **Ctrl + Alt + W** as an example. Hover previews play one muted clip at a time. You can turn them off in Settings, and the picker respects Windows reduced motion.
+
+| Action | Control |
+| --- | --- |
+| Browse | **←** / **→** or the scroll wheel |
+| Apply the selected wallpaper | **Enter**, **Space** or click the selected card |
+| Open the library | **F2** |
+| Close the picker | **Esc** |
+
+![The picker scrolling through a collection of animated wallpapers](assets/showcase/picker.gif)
 
 ## 🎨 Make it yours
 
@@ -26,6 +41,10 @@ Pair **Graphite**, **Paper**, or **Translucent** with one of six accent colors. 
 
 ## ✨ Wallpaper transitions
 
-**Outline** traces the subject before revealing the scene. It scans the local artwork on import, caches the result, and uses **Pixel spread** when it finds no clear subject. You can also choose **Crossfade** or **Wipe** and override the collection setting for individual wallpapers.
+Choose **Outline**, **Pixel spread**, **Crossfade** or **Wipe** for your collection, then override the effect for individual wallpapers. Set the speed to **Quick**, **Standard** or **Slow**.
 
-Keep Wallpaper Engine running while saving new imports. It handles desktop playback. For multiple monitors, select its separate-wallpaper-per-monitor layout. Translucency depends on Windows backdrop support and your system transparency settings.
+**Outline** scans artwork locally and saves the result. It can follow a transparent scene layer, keep openings inside the silhouette and check several frames of a moving scene. It falls back to **Pixel spread** when it can't isolate a clear subject.
+
+![An outline forms over the previous wallpaper and reveals the next scene](assets/showcase/outline.gif)
+
+For multiple monitors, choose a **separate wallpaper per monitor** in Wallpaper Engine. The picker can then apply the same favorite across your displays. Windows backdrop support and transparency settings affect how the Translucent theme looks.
